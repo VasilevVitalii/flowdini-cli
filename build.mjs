@@ -19,9 +19,10 @@ await esbuild.build({
   bundle: true,
   platform: 'node',
   format: 'cjs',
-  // Нативные драйверы БД остаются внешними: их .node-биндинги подхватывает pkg
-  // (как в bridge). Остальное (включая vv-db-mcp) — внутрь единого бандла.
-  external: ['oracledb', 'node-firebird'],
+  // oracledb — нативный, остаётся внешним: его .node-биндинги подхватывает pkg.
+  // node-firebird — чистый JS (wire protocol через net.Socket, без .node), бандлится
+  // внутрь. Остальное (включая vv-db-mcp) — внутрь единого бандла.
+  external: ['oracledb'],
   define: {
     'import.meta.url': '__importMetaUrl',
     __FLOWDINI_VERSION__: JSON.stringify(version),
