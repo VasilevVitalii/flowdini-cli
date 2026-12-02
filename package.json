@@ -20,6 +20,9 @@
   "sideEffects": false,
   "scripts": {
     "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json",
+    "compile": "node build.mjs linux",
+    "compile:linux": "node build.mjs linux",
+    "compile:win": "node build.mjs win",
     "test": "vitest run",
     "test:watch": "vitest"
   },
@@ -39,11 +42,13 @@
     "@modelcontextprotocol/sdk": "^1.32.2",
     "flowdini-engine": "^0.2.9",
     "flowdini-spec": "^0.6.0",
-    "vv-db-mcp": "^2.0.1",
+    "vv-db-mcp": "^2.1.0",
     "yaml": "^2.9.1"
   },
   "devDependencies": {
     "@types/node": "^22.20.5",
+    "@yao-pkg/pkg": "^5.16.1",
+    "esbuild": "^0.28.2",
     "typescript": "^5.9.3",
     "vitest": "^5.1.0"
   }

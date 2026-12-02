@@ -1,12 +1,8 @@
 // MCP-клиент к vv-db-mcp (stdio). Без лога вызовов (решение владельца, 2026-11-22).
-import { createRequire } from 'node:module';
-import { dirname, join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-
-// Версия MCP-клиента = версия flowdini-cli (единый источник — package.json).
-const require = createRequire(import.meta.url);
-const { version: cliVersion } = require('../package.json') as { version: string };
+import { VERSION } from './version.js';
 
 export interface TFdMcpTool {
   name: string;
@@ -23,14 +19,12 @@ export interface TFdMcpClient {
 /** Поднять vv-db-mcp (npm-пакет, встроен в flowdini) как stdio-подпроцесс и отдать клиент.
  * `configPath` — файл настроек сервера (.connect.json: коннекты БД). */
 export async function startMcp(configPath: string): Promise<TFdMcpClient> {
-  // Путь к dist/cli.js встроенного сервера: резолвим package.json пакета из node_modules,
-  // рядом с ним лежит входная точка (bin). Не зависит от cwd и от внешнего каталога.
-  const pkgJson = require.resolve('vv-db-mcp/package.json');
-  const cliJs = join(dirname(pkgJson), 'dist', 'cli.js');
-  const client = new Client({ name: 'flowdini', version: cliVersion });
+  // Self-spawn: встроенный сервер (vv-db-mcp) забандлен в тот же бинарник, что и
+  // flowdini. Поднимаем его как подпроцесс самим собой с флагом --mcp-serve.
+  const client = new Client({ name: 'flowdini', version: VERSION });
   const transport = new StdioClientTransport({
     command: process.execPath,
-    args: [cliJs, '--config', resolve(configPath)],
+    args: ['--mcp-serve', '--config', resolve(configPath)],
     stderr: 'inherit',
   });
   let tools: TFdMcpTool[];
