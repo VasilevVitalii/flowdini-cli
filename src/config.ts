@@ -47,17 +47,19 @@ export function parseProviderConfig(text: string): TFdProviderRegistry {
   if (typeof provider !== 'object' || provider === null || Array.isArray(provider)) {
     throw new Error('provider: field "provider" must be an object');
   }
-  const cfg: TFdProviderRegistry = { provider: provider as Record<string, TFdProviderConfig> };
-  for (const [name, p] of Object.entries(cfg.provider)) {
-    if (typeof p !== 'object' || p === null || Array.isArray(p)) {
+  const cfg: TFdProviderRegistry = { provider: {} };
+  for (const [name, pRaw] of Object.entries(provider as Record<string, unknown>)) {
+    if (typeof pRaw !== 'object' || pRaw === null || Array.isArray(pRaw)) {
       throw new Error(`provider.${name}: vendor must be an object`);
     }
-    if (typeof p.baseUrl !== 'string' || p.baseUrl === '') {
-      throw new Error(`provider.${name}.baseUrl: required`);
+    const p = pRaw as Record<string, unknown>;
+    if (typeof p['base-url'] !== 'string' || p['base-url'] === '') {
+      throw new Error(`provider.${name}.base-url: required`);
     }
-    if (typeof p.apiKey !== 'string' || p.apiKey === '') {
-      throw new Error(`provider.${name}.apiKey: required`);
+    if (typeof p['api-key'] !== 'string' || p['api-key'] === '') {
+      throw new Error(`provider.${name}.api-key: required`);
     }
+    cfg.provider[name] = { baseUrl: p['base-url'], apiKey: p['api-key'] };
   }
   return cfg;
 }
@@ -76,17 +78,19 @@ export function parseModelConfig(text: string): TFdModelRegistry {
   if (typeof model !== 'object' || model === null || Array.isArray(model)) {
     throw new Error('model: field "model" must be an object');
   }
-  const cfg: TFdModelRegistry = { model: model as Record<string, TFdModelEntry> };
-  for (const [name, m] of Object.entries(cfg.model)) {
-    if (typeof m !== 'object' || m === null || Array.isArray(m)) {
+  const cfg: TFdModelRegistry = { model: {} };
+  for (const [name, mRaw] of Object.entries(model as Record<string, unknown>)) {
+    if (typeof mRaw !== 'object' || mRaw === null || Array.isArray(mRaw)) {
       throw new Error(`model.${name}: model must be an object`);
     }
-    if (typeof m.vendor !== 'string' || m.vendor === '') {
+    const m = mRaw as Record<string, unknown>;
+    if (typeof m['vendor'] !== 'string' || m['vendor'] === '') {
       throw new Error(`model.${name}.vendor: required`);
     }
-    if (m.vendorModel !== undefined && (typeof m.vendorModel !== 'string' || m.vendorModel === '')) {
-      throw new Error(`model.${name}.vendorModel: must be a non-empty string`);
+    if (m['vendor-model'] !== undefined && (typeof m['vendor-model'] !== 'string' || m['vendor-model'] === '')) {
+      throw new Error(`model.${name}.vendor-model: must be a non-empty string`);
     }
+    cfg.model[name] = { vendor: m['vendor'], vendorModel: m['vendor-model'] as string | undefined };
   }
   return cfg;
 }
@@ -149,7 +153,7 @@ export interface TFdRoleRegistry {
 /** Один встроенный MCP-сервер в каталоге fd.mcp.yaml. */
 export interface TFdMcpServer {
   /** Путь к конфигу сервера (.connect.json): абсолютный или относительный к каталогу fd.mcp.yaml. */
-  config?: string;
+  configDir?: string;
   /** Имя соединения внутри конфига сервера — передаётся инструментам как аргумент `connection`. */
   connection?: string;
 }
@@ -251,16 +255,16 @@ export function parseMcpConfig(text: string): TFdMcpConfig {
     }
     const s = sRaw as Record<string, unknown>;
     for (const k of Object.keys(s)) {
-      if (k !== 'config' && k !== 'connection') throw new Error(`mcp.${alias}: unknown key "${k}"`);
+      if (k !== 'config-dir' && k !== 'connection') throw new Error(`mcp.${alias}: unknown key "${k}"`);
     }
-    if (s.config !== undefined && (typeof s.config !== 'string' || s.config === '')) {
-      throw new Error(`mcp.${alias}.config: must be a non-empty string`);
+    if (s['config-dir'] !== undefined && (typeof s['config-dir'] !== 'string' || s['config-dir'] === '')) {
+      throw new Error(`mcp.${alias}.config-dir: must be a non-empty string`);
     }
     if (s.connection !== undefined && (typeof s.connection !== 'string' || s.connection === '')) {
       throw new Error(`mcp.${alias}.connection: must be a non-empty string`);
     }
     cfg.mcp[alias] = {
-      config: s.config as string | undefined,
+      configDir: s['config-dir'] as string | undefined,
       connection: s.connection as string | undefined,
     };
   }

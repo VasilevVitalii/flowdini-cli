@@ -20,7 +20,7 @@ Config paths are taken from the flowdini.yaml manifest (searched upward from
 cwd/taskDir; relative paths are relative to the manifest directory). A CLI flag
 overrides the manifest; without a manifest, ./fd.*.yaml defaults are used.
 <taskDir> is a path to a task; if no such path exists and the manifest sets
-task (task root), the value is treated as a task name inside it.
+task-dir (task root), the value is treated as a task name inside it.
 
 Flags:
   --spec-conf <path>     SPEC file (fd.spec.yaml); default from manifest, else ./fd.spec.yaml
@@ -144,8 +144,8 @@ async function main(): Promise<void> {
       process.stderr.write(`unknown built-in MCP server "${alias}" (known: ${Object.keys(BUILTIN_MCP).join(', ')})\n`);
       process.exit(1);
     }
-    if (server.config === undefined) continue; // объявлен в каталоге, но не подключён
-    mcp = await spawn(resolve(mcpDir, server.config));
+    if (server.configDir === undefined) continue; // объявлен в каталоге, но не подключён
+    mcp = await spawn(resolve(mcpDir, server.configDir));
     connection = server.connection;
   }
 

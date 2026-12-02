@@ -19,7 +19,7 @@ import {
 describe('parseProviderConfig', () => {
   it('парсит валидный конфиг', () => {
     const cfg = parseProviderConfig(
-      'provider:\n  deepseek:\n    baseUrl: https://api.deepseek.com/v1\n    apiKey: sk-test\n',
+      'provider:\n  deepseek:\n    base-url: https://api.deepseek.com/v1\n    api-key: sk-test\n',
     );
     expect(cfg.provider.deepseek.baseUrl).toBe('https://api.deepseek.com/v1');
     expect(cfg.provider.deepseek.apiKey).toBe('sk-test');
@@ -30,11 +30,11 @@ describe('parseProviderConfig', () => {
   });
 
   it('без baseUrl → ошибка', () => {
-    expect(() => parseProviderConfig('provider:\n  x:\n    apiKey: k\n')).toThrow(/baseUrl/);
+    expect(() => parseProviderConfig('provider:\n  x:\n    api-key: k\n')).toThrow(/base-url/);
   });
 
   it('без apiKey → ошибка', () => {
-    expect(() => parseProviderConfig('provider:\n  x:\n    baseUrl: u\n')).toThrow(/apiKey/);
+    expect(() => parseProviderConfig('provider:\n  x:\n    base-url: u\n')).toThrow(/api-key/);
   });
 
   it('корень не объект → ошибка', () => {
@@ -59,7 +59,7 @@ describe('parseModelConfig', () => {
 
   it('парсит алиас vendorModel', () => {
     const cfg = parseModelConfig(
-      'model:\n  claude-sonnet:\n    vendor: routerai\n    vendorModel: ~anthropic/claude-sonnet-latest\n',
+      'model:\n  claude-sonnet:\n    vendor: routerai\n    vendor-model: ~anthropic/claude-sonnet-latest\n',
     );
     expect(cfg.model['claude-sonnet'].vendorModel).toBe('~anthropic/claude-sonnet-latest');
   });
@@ -69,11 +69,11 @@ describe('parseModelConfig', () => {
   });
 
   it('без vendor → ошибка', () => {
-    expect(() => parseModelConfig('model:\n  x:\n    vendorModel: m\n')).toThrow(/vendor/);
+    expect(() => parseModelConfig('model:\n  x:\n    vendor-model: m\n')).toThrow(/vendor/);
   });
 
   it('пустой vendorModel → ошибка', () => {
-    expect(() => parseModelConfig('model:\n  x:\n    vendor: v\n    vendorModel: ""\n')).toThrow(/vendorModel/);
+    expect(() => parseModelConfig('model:\n  x:\n    vendor: v\n    vendor-model: ""\n')).toThrow(/vendor-model/);
   });
 
   it('корень не объект → ошибка', () => {
@@ -91,14 +91,14 @@ describe('parseModelConfig', () => {
 
 describe('resolveModel', () => {
   it('резолвит модель, обрезает трейлинг-слеш, vendorModel = наше имя по умолчанию', () => {
-    const pc = parseProviderConfig('provider:\n  p:\n    baseUrl: https://x/v1/\n    apiKey: k\n');
+    const pc = parseProviderConfig('provider:\n  p:\n    base-url: https://x/v1/\n    api-key: k\n');
     const mc = parseModelConfig('model:\n  m1:\n    vendor: p\n');
     expect(resolveModel(pc, mc, 'm1')).toEqual({ baseUrl: 'https://x/v1', apiKey: 'k', vendorModel: 'm1' });
   });
 
   it('подставляет vendorModel-алиас', () => {
-    const pc = parseProviderConfig('provider:\n  p:\n    baseUrl: https://x/v1\n    apiKey: k\n');
-    const mc = parseModelConfig('model:\n  claude-sonnet:\n    vendor: p\n    vendorModel: ~a/claude\n');
+    const pc = parseProviderConfig('provider:\n  p:\n    base-url: https://x/v1\n    api-key: k\n');
+    const mc = parseModelConfig('model:\n  claude-sonnet:\n    vendor: p\n    vendor-model: ~a/claude\n');
     expect(resolveModel(pc, mc, 'claude-sonnet')).toEqual({
       baseUrl: 'https://x/v1',
       apiKey: 'k',
@@ -107,13 +107,13 @@ describe('resolveModel', () => {
   });
 
   it('модель не закреплена → null', () => {
-    const pc = parseProviderConfig('provider:\n  p:\n    baseUrl: https://x\n    apiKey: k\n');
+    const pc = parseProviderConfig('provider:\n  p:\n    base-url: https://x\n    api-key: k\n');
     const mc = parseModelConfig('model:\n  m1:\n    vendor: p\n');
     expect(resolveModel(pc, mc, 'm2')).toBeNull();
   });
 
   it('vendor не существует → ошибка', () => {
-    const pc = parseProviderConfig('provider:\n  p:\n    baseUrl: https://x\n    apiKey: k\n');
+    const pc = parseProviderConfig('provider:\n  p:\n    base-url: https://x\n    api-key: k\n');
     const mc = parseModelConfig('model:\n  m1:\n    vendor: ghost\n');
     expect(() => resolveModel(pc, mc, 'm1')).toThrow(/ghost/);
   });
@@ -121,7 +121,7 @@ describe('resolveModel', () => {
 
 describe('validateModelConfig', () => {
   it('все vendor существуют → пусто', () => {
-    const pc = parseProviderConfig('provider:\n  p:\n    baseUrl: https://x\n    apiKey: k\n');
+    const pc = parseProviderConfig('provider:\n  p:\n    base-url: https://x\n    api-key: k\n');
     const mc = parseModelConfig('model:\n  m1:\n    vendor: p\n');
     expect(validateModelConfig(mc, pc)).toEqual([]);
   });
@@ -214,14 +214,14 @@ describe('roleMcpAllow', () => {
 
 describe('parseMcpConfig', () => {
   it('парсит каталог серверов (алиас → config + connection)', () => {
-    const cfg = parseMcpConfig('mcp:\n  database:\n    config: ../.connect.json\n    connection: mssql\n');
-    expect(cfg.mcp.database.config).toBe('../.connect.json');
+    const cfg = parseMcpConfig('mcp:\n  database:\n    config-dir: ../.connect.json\n    connection: mssql\n');
+    expect(cfg.mcp.database.configDir).toBe('../.connect.json');
     expect(cfg.mcp.database.connection).toBe('mssql');
   });
 
   it('сервер без config (объявлен, но не подключён)', () => {
     const cfg = parseMcpConfig('mcp:\n  database: {}\n');
-    expect(cfg.mcp.database.config).toBeUndefined();
+    expect(cfg.mcp.database.configDir).toBeUndefined();
     expect(cfg.mcp.database.connection).toBeUndefined();
   });
 
@@ -234,7 +234,7 @@ describe('parseMcpConfig', () => {
   });
 
   it('config не строка → ошибка', () => {
-    expect(() => parseMcpConfig('mcp:\n  database:\n    config: [1]\n')).toThrow(/config/);
+    expect(() => parseMcpConfig('mcp:\n  database:\n    config-dir: [1]\n')).toThrow(/config-dir/);
   });
 
   it('connection не строка → ошибка', () => {
@@ -243,7 +243,7 @@ describe('parseMcpConfig', () => {
 });
 
 describe('validateMcpConfig', () => {
-  const mcp = parseMcpConfig('mcp:\n  database:\n    config: ../.connect.json\n');
+  const mcp = parseMcpConfig('mcp:\n  database:\n    config-dir: ../.connect.json\n');
 
   it('роль ссылается на объявленный сервер — ошибок нет', () => {
     const role = parseRoleConfig('role:\n  AI.CODER:\n    model: m\n    mcp:\n      database:\n        allow: [execute_sql]\n');

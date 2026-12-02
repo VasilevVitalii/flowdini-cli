@@ -54,19 +54,19 @@ vault-dir: flowdini/knowledge            # опц. — корень vault (де�
 - `--provider-conf <path>` — вендоры LLM (реквизиты доступа); по умолчанию из манифеста, иначе `fd.provider.yaml` в cwd.
 - `--model-conf <path>` — каталог моделей (наше имя → вендор); по умолчанию из манифеста, иначе `fd.model.yaml` в cwd.
 - `--role-conf <path>` — роли → модели + права MCP (`mcp.<алиас>.allow`); по умолчанию из манифеста, иначе `fd.role.yaml` в cwd.
-- `--mcp-conf <path>` — каталог встроенных MCP-серверов (`mcp.<алиас>.config` + `connection`); по умолчанию из манифеста, иначе `fd.mcp.yaml` в cwd.
+- `--mcp-conf <path>` — каталог встроенных MCP-серверов (`mcp.<алиас>.config-dir` + `connection`); по умолчанию из манифеста, иначе `fd.mcp.yaml` в cwd.
 - `--vault-dir <path>` — корень vault для `context`/`fd-vault`; по умолчанию из манифеста (`vault-dir`), иначе `<taskDir>`.
 - `--max-steps <n>` — лимит шагов за запуск (целое ≥ 1); по умолчанию 20. Проверяется до подъёма MCP.
 - `--dry-run` — не писать в журнал; печатать раздел в stdout. Пропускается только
   `execute_sql` (БД не меняется), остальные MCP-инструменты вызываются реально.
 
-Ключи провайдеров лежат прямо в `fd.provider.yaml` (`apiKey`). Файл с ключами
+Ключи провайдеров лежат прямо в `fd.provider.yaml` (`api-key`). Файл с ключами
 в git не коммитить.
 
 ## Конфиги
 
 `fd.spec.yaml` — SPEC-конфиг (см. канон `flowdini-engine/README.md`):
-оси цикла (`reviewLimit`/`fixMode`/`fixReference`) и лимиты/контекст по ролям
+оси цикла (`review-limit`/`fix-mode`/`fix-reference`) и лимиты/контекст по ролям
 (`budget`, `context`). Модель роли и инструменты — в отдельных файлах ниже.
 
 `fd.role.yaml` — роли → модель (наше имя из `fd.model.yaml`) + права на инструменты
@@ -96,7 +96,7 @@ role:
 ```
 
 `fd.mcp.yaml` — каталог встроенных MCP-серверов: алиас (фиксированное встроенное
-имя, сейчас один — `database` = `vv-db-mcp`) → `config` (путь к конфигу сервера
+имя, сейчас один — `database` = `vv-db-mcp`) → `config-dir` (путь к конфигу сервера
 `.connect.json`: абсолютный или относительный к каталогу этого файла) +
 `connection` (имя соединения внутри этого конфига — передаётся инструментам как
 аргумент `connection`). Файл коммитится; креды живут в gitignore-енном
@@ -105,7 +105,7 @@ role:
 ```yaml
 mcp:
   database:
-    config: ../.connect.json
+    config-dir: ../.connect.json
     connection: mssql
 ```
 
@@ -114,11 +114,11 @@ mcp:
 ```yaml
 provider:
   deepseek:
-    baseUrl: https://api.deepseek.com/v1
-    apiKey: sk-...
+    base-url: https://api.deepseek.com/v1
+    api-key: sk-...
   routerai:
-    baseUrl: https://routerai.ru/api/v1
-    apiKey: ...
+    base-url: https://routerai.ru/api/v1
+    api-key: ...
 ```
 
 `fd.model.yaml` — каталог моделей (наше имя → вендор + имя у вендора):
@@ -129,10 +129,10 @@ model:
     vendor: deepseek
   claude-sonnet:
     vendor: routerai
-    vendorModel: ~anthropic/claude-sonnet-latest
+    vendor-model: ~anthropic/claude-sonnet-latest
 ```
 
-Модель роли — наше имя из `fd.model.yaml` (см. `fd.role.yaml`); `vendorModel`
+Модель роли — наше имя из `fd.model.yaml` (см. `fd.role.yaml`); `vendor-model`
 (если задан) — имя, под которым модель известна вендору. Модель без
 существующего вендора — ошибка при загрузке; незакреплённая модель — стоп
 прогона. Права роли на инструменты MCP задаёт `fd.role.yaml: mcp.<алиас>.allow`
@@ -178,7 +178,7 @@ model:
 
 `vv-db-mcp` — встроенный npm-пакет (зависимость `flowdini-cli`), поднимается как
 stdio-подпроцесс из `node_modules`. Алиас `database` в `fd.mcp.yaml` резолвится
-встроенным реестром `BUILTIN_MCP`; `config` — путь к конфигу сервера
+встроенным реестром `BUILTIN_MCP`; `config-dir` — путь к конфигу сервера
 `.connect.json` (абсолютный или относительный к каталогу `fd.mcp.yaml`),
 `connection` — имя соединения из этого конфига (аргумент инструментов БД).
 Роли получают инструменты по `fd.role.yaml: mcp.database.allow`; роль, ссылающаяся
