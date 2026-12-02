@@ -148,6 +148,8 @@ export interface TFdRoleRegistry {
 /** Один встроенный MCP-сервер в каталоге fd.mcp.yaml. */
 export interface TFdMcpServer {
   /** Путь к конфигу сервера (.connect.json): абсолютный или относительный к каталогу fd.mcp.yaml. */
+  config?: string;
+  /** Имя соединения внутри конфига сервера — передаётся инструментам как аргумент `connection`. */
   connection?: string;
 }
 
@@ -248,12 +250,18 @@ export function parseMcpConfig(text: string): TFdMcpConfig {
     }
     const s = sRaw as Record<string, unknown>;
     for (const k of Object.keys(s)) {
-      if (k !== 'connection') throw new Error(`mcp.${alias}: неизвестный ключ «${k}»`);
+      if (k !== 'config' && k !== 'connection') throw new Error(`mcp.${alias}: неизвестный ключ «${k}»`);
+    }
+    if (s.config !== undefined && (typeof s.config !== 'string' || s.config === '')) {
+      throw new Error(`mcp.${alias}.config: должен быть непустой строкой`);
     }
     if (s.connection !== undefined && (typeof s.connection !== 'string' || s.connection === '')) {
       throw new Error(`mcp.${alias}.connection: должен быть непустой строкой`);
     }
-    cfg.mcp[alias] = { connection: s.connection as string | undefined };
+    cfg.mcp[alias] = {
+      config: s.config as string | undefined,
+      connection: s.connection as string | undefined,
+    };
   }
   return cfg;
 }

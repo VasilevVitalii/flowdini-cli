@@ -19,7 +19,6 @@ flowdini run <taskDir> \
   --model fd.model.yaml \
   --role fd.role.yaml \
   --mcp fd.mcp.yaml \
-  --connection mssql \
   --max-steps 8 \
   --dry-run
 ```
@@ -30,8 +29,7 @@ flowdini run <taskDir> \
 - `--provider <path>` — вендоры LLM (реквизиты доступа); по умолчанию `fd.provider.yaml` в cwd.
 - `--model <path>` — каталог моделей (наше имя → вендор); по умолчанию `fd.model.yaml` в cwd.
 - `--role <path>` — роли → модели + права MCP (`mcp.<алиас>.allow`); по умолчанию `fd.role.yaml` в cwd.
-- `--mcp <path>` — каталог встроенных MCP-серверов (`mcp.<алиас>.connection`); по умолчанию `fd.mcp.yaml` в cwd.
-- `--connection <name>` — имя коннекта БД для vv-db-mcp; по умолчанию `mssql`.
+- `--mcp <path>` — каталог встроенных MCP-серверов (`mcp.<алиас>.config` + `connection`); по умолчанию `fd.mcp.yaml` в cwd.
 - `--vault-root <path>` — корень vault для `context`/`fd-vault`; по умолчанию `<taskDir>`.
 - `--max-steps <n>` — лимит шагов за запуск (целое ≥ 1); по умолчанию 20. Проверяется до подъёма MCP.
 - `--dry-run` — не писать в журнал; печатать раздел в stdout. Пропускается только
@@ -73,15 +71,17 @@ role:
 ```
 
 `fd.mcp.yaml` — каталог встроенных MCP-серверов: алиас (фиксированное встроенное
-имя, сейчас один — `database` = `vv-db-mcp`) → `connection` (путь к конфигу
-сервера `.connect.json`: абсолютный или относительный к каталогу этого файла).
-Файл коммитится; креды живут в gitignore-енном `.connect.json`, поэтому
-machine-specific путей в коммите нет:
+имя, сейчас один — `database` = `vv-db-mcp`) → `config` (путь к конфигу сервера
+`.connect.json`: абсолютный или относительный к каталогу этого файла) +
+`connection` (имя соединения внутри этого конфига — передаётся инструментам как
+аргумент `connection`). Файл коммитится; креды живут в gitignore-енном
+`.connect.json`, поэтому machine-specific путей в коммите нет:
 
 ```yaml
 mcp:
   database:
-    connection: ../.connect.json
+    config: ../.connect.json
+    connection: mssql
 ```
 
 `fd.provider.yaml` — вендоры (реквизиты доступа):
@@ -153,8 +153,9 @@ model:
 
 `vv-db-mcp` — встроенный npm-пакет (зависимость `flowdini-cli`), поднимается как
 stdio-подпроцесс из `node_modules`. Алиас `database` в `fd.mcp.yaml` резолвится
-встроенным реестром `BUILTIN_MCP`; `connection` — путь к конфигу сервера
-`.connect.json` (абсолютный или относительный к каталогу `fd.mcp.yaml`).
+встроенным реестром `BUILTIN_MCP`; `config` — путь к конфигу сервера
+`.connect.json` (абсолютный или относительный к каталогу `fd.mcp.yaml`),
+`connection` — имя соединения из этого конфига (аргумент инструментов БД).
 Роли получают инструменты по `fd.role.yaml: mcp.database.allow`; роль, ссылающаяся
 на сервер, которого нет в `fd.mcp.yaml`, падает на старте (fail-closed). Кодер —
 `execute_sql` / `get_definition`, аналитик/ревьюер — read-only

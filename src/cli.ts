@@ -20,14 +20,13 @@ Flags:
   --role <path>          роли → модели + права MCP (fd.role.yaml); по умолчанию ./fd.role.yaml
   --mcp <path>           каталог встроенных MCP-серверов (fd.mcp.yaml); по умолчанию ./fd.mcp.yaml
   --vault-root <path>    корень vault для context/fd-vault; по умолчанию taskDir
-  --connection <name>    имя коннекта БД для vv-db-mcp; по умолчанию mssql
   --max-steps <n>        лимит шагов за запуск; по умолчанию 20
   --dry-run              не писать в журнал (печатать раздел в stdout)
 `;
 }
 
 const VALUE_FLAGS = new Set([
-  '--spec', '--provider', '--model', '--role', '--mcp', '--vault-root', '--connection', '--max-steps',
+  '--spec', '--provider', '--model', '--role', '--mcp', '--vault-root', '--max-steps',
 ]);
 const BOOL_FLAGS = new Set(['--dry-run']);
 
@@ -100,9 +99,11 @@ async function main(): Promise<void> {
   }
 
   // Встроенные MCP-серверы из каталога fd.mcp.yaml: алиас обязан быть встроенным
-  // (fail-closed), connection — путь к конфигу сервера (.connect.json): абсолютный
-  // или относительный к каталогу fd.mcp.yaml. Сейчас встроенный сервер один — один клиент.
+  // (fail-closed). `config` — путь к конфигу сервера (.connect.json): абсолютный
+  // или относительный к каталогу fd.mcp.yaml; `connection` — имя соединения внутри
+  // этого конфига. Сейчас встроенный сервер один — один клиент.
   let mcp: TFdMcpClient | undefined;
+  let connection: string | undefined;
   const mcpDir = dirname(resolve(mcpPath));
   for (const [alias, server] of Object.entries(mcpCfg.mcp)) {
     const spawn = BUILTIN_MCP[alias];
@@ -110,8 +111,9 @@ async function main(): Promise<void> {
       process.stderr.write(`неизвестный встроенный MCP-сервер «${alias}» (известны: ${Object.keys(BUILTIN_MCP).join(', ')})\n`);
       process.exit(1);
     }
-    if (server.connection === undefined) continue; // объявлен в каталоге, но не подключён
-    mcp = await spawn(resolve(mcpDir, server.connection));
+    if (server.config === undefined) continue; // объявлен в каталоге, но не подключён
+    mcp = await spawn(resolve(mcpDir, server.config));
+    connection = server.connection;
   }
 
   const dryRun = f['--dry-run'] === 'true';
@@ -124,7 +126,7 @@ async function main(): Promise<void> {
       role,
       mcp,
       vaultRoot: f['--vault-root'],
-      connection: f['--connection'],
+      connection,
       maxSteps,
       dryRun,
     });

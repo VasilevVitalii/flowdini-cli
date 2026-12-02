@@ -208,13 +208,15 @@ describe('roleMcpAllow', () => {
 });
 
 describe('parseMcpConfig', () => {
-  it('парсит каталог серверов (алиас → connection)', () => {
-    const cfg = parseMcpConfig('mcp:\n  database:\n    connection: ../.connect.json\n');
-    expect(cfg.mcp.database.connection).toBe('../.connect.json');
+  it('парсит каталог серверов (алиас → config + connection)', () => {
+    const cfg = parseMcpConfig('mcp:\n  database:\n    config: ../.connect.json\n    connection: mssql\n');
+    expect(cfg.mcp.database.config).toBe('../.connect.json');
+    expect(cfg.mcp.database.connection).toBe('mssql');
   });
 
-  it('сервер без connection (объявлен, но не подключён)', () => {
+  it('сервер без config (объявлен, но не подключён)', () => {
     const cfg = parseMcpConfig('mcp:\n  database: {}\n');
+    expect(cfg.mcp.database.config).toBeUndefined();
     expect(cfg.mcp.database.connection).toBeUndefined();
   });
 
@@ -226,13 +228,17 @@ describe('parseMcpConfig', () => {
     expect(() => parseMcpConfig('mcp:\n  database:\n    server: s\n')).toThrow(/неизвестный ключ/);
   });
 
+  it('config не строка → ошибка', () => {
+    expect(() => parseMcpConfig('mcp:\n  database:\n    config: [1]\n')).toThrow(/config/);
+  });
+
   it('connection не строка → ошибка', () => {
     expect(() => parseMcpConfig('mcp:\n  database:\n    connection: [1]\n')).toThrow(/connection/);
   });
 });
 
 describe('validateMcpConfig', () => {
-  const mcp = parseMcpConfig('mcp:\n  database:\n    connection: ../.connect.json\n');
+  const mcp = parseMcpConfig('mcp:\n  database:\n    config: ../.connect.json\n');
 
   it('роль ссылается на объявленный сервер — ошибок нет', () => {
     const role = parseRoleConfig('role:\n  AI.CODER:\n    model: m\n    mcp:\n      database:\n        allow: [execute_sql]\n');
