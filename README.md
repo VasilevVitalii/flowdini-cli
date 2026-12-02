@@ -37,7 +37,6 @@ model: flowdini/fd.model.yaml          # обязателен
 role: flowdini/fd.role.yaml            # обязателен
 mcp: flowdini/fd.mcp.yaml              # обязателен
 vaultRoot: flowdini/knowledge          # опц. — корень vault (дефолт taskDir)
-maxSteps: 20                           # опц. — лимит шагов (--max-steps перебивает)
 ```
 
 Имя соединения БД (`connection`) в манифесте НЕ задаётся — оно в `fd.mcp.yaml`;
@@ -52,7 +51,7 @@ maxSteps: 20                           # опц. — лимит шагов (--ma
 - `--role <path>` — роли → модели + права MCP (`mcp.<алиас>.allow`); по умолчанию из манифеста, иначе `fd.role.yaml` в cwd.
 - `--mcp <path>` — каталог встроенных MCP-серверов (`mcp.<алиас>.config` + `connection`); по умолчанию из манифеста, иначе `fd.mcp.yaml` в cwd.
 - `--vault-root <path>` — корень vault для `context`/`fd-vault`; по умолчанию из манифеста (`vaultRoot`), иначе `<taskDir>`.
-- `--max-steps <n>` — лимит шагов за запуск (целое ≥ 1); по умолчанию из манифеста (`maxSteps`), иначе 20. Проверяется до подъёма MCP.
+- `--max-steps <n>` — лимит шагов за запуск (целое ≥ 1); по умолчанию 20. Проверяется до подъёма MCP.
 - `--dry-run` — не писать в журнал; печатать раздел в stdout. Пропускается только
   `execute_sql` (БД не меняется), остальные MCP-инструменты вызываются реально.
 

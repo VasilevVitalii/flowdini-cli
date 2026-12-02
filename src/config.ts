@@ -294,7 +294,7 @@ export function loadMcpConfig(path: string): TFdMcpConfig {
 
 // ---------------------------------------------------------------------------
 // Манифест flowdini.yaml — «рут» проекта (лежит в корне, как package.json).
-// Содержит пути к пяти конфигам + опц. vaultRoot/maxSteps. Имя соединения БД
+// Содержит пути к пяти конфигам + опц. vaultRoot. Имя соединения БД
 // (`connection`) здесь НЕ живёт — оно в fd.mcp.yaml; любой иной ключ — fail-closed.
 // ---------------------------------------------------------------------------
 
@@ -306,10 +306,9 @@ export interface TFdManifest {
   role: string;
   mcp: string;
   vaultRoot?: string;
-  maxSteps?: number;
 }
 
-const MANIFEST_KEYS = new Set(['spec', 'provider', 'model', 'role', 'mcp', 'vaultRoot', 'maxSteps']);
+const MANIFEST_KEYS = new Set(['spec', 'provider', 'model', 'role', 'mcp', 'vaultRoot']);
 const MANIFEST_REQUIRED = ['spec', 'provider', 'model', 'role', 'mcp'] as const;
 
 export function parseManifest(text: string): TFdManifest {
@@ -336,13 +335,6 @@ export function parseManifest(text: string): TFdManifest {
     }
     vaultRoot = obj.vaultRoot;
   }
-  let maxSteps: number | undefined;
-  if (obj.maxSteps !== undefined) {
-    if (typeof obj.maxSteps !== 'number' || !Number.isInteger(obj.maxSteps) || obj.maxSteps < 1) {
-      throw new Error('manifest.maxSteps: должно быть целым >= 1');
-    }
-    maxSteps = obj.maxSteps;
-  }
   return {
     spec: obj.spec as string,
     provider: obj.provider as string,
@@ -350,7 +342,6 @@ export function parseManifest(text: string): TFdManifest {
     role: obj.role as string,
     mcp: obj.mcp as string,
     vaultRoot,
-    maxSteps,
   };
 }
 

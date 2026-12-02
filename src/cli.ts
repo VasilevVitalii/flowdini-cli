@@ -24,7 +24,7 @@ Flags:
   --role <path>          роли → модели + права MCP (fd.role.yaml); по умолчанию из манифеста, иначе ./fd.role.yaml
   --mcp <path>           каталог встроенных MCP-серверов (fd.mcp.yaml); по умолчанию из манифеста, иначе ./fd.mcp.yaml
   --vault-root <path>    корень vault для context/fd-vault; по умолчанию из манифеста, иначе taskDir
-  --max-steps <n>        лимит шагов за запуск; по умолчанию из манифеста, иначе 20
+  --max-steps <n>        лимит шагов за запуск; по умолчанию 20
   --dry-run              не писать в журнал (печатать раздел в stdout)
 `;
 }
@@ -108,8 +108,6 @@ async function main(): Promise<void> {
       process.exit(2);
     }
     maxSteps = n;
-  } else if (manifest?.maxSteps !== undefined) {
-    maxSteps = manifest.maxSteps;
   }
 
   // Встроенные MCP-серверы из каталога fd.mcp.yaml: алиас обязан быть встроенным

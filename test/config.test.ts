@@ -262,7 +262,7 @@ describe('validateMcpConfig', () => {
 describe('parseManifest', () => {
   it('парсит полный манифест', () => {
     const m = parseManifest(
-      'spec: flowdini/fd.spec.yaml\nprovider: flowdini/fd.provider.yaml\nmodel: flowdini/fd.model.yaml\nrole: flowdini/fd.role.yaml\nmcp: flowdini/fd.mcp.yaml\nvaultRoot: flowdini/knowledge\nmaxSteps: 20\n',
+      'spec: flowdini/fd.spec.yaml\nprovider: flowdini/fd.provider.yaml\nmodel: flowdini/fd.model.yaml\nrole: flowdini/fd.role.yaml\nmcp: flowdini/fd.mcp.yaml\nvaultRoot: flowdini/knowledge\n',
     );
     expect(m.spec).toBe('flowdini/fd.spec.yaml');
     expect(m.provider).toBe('flowdini/fd.provider.yaml');
@@ -270,13 +270,11 @@ describe('parseManifest', () => {
     expect(m.role).toBe('flowdini/fd.role.yaml');
     expect(m.mcp).toBe('flowdini/fd.mcp.yaml');
     expect(m.vaultRoot).toBe('flowdini/knowledge');
-    expect(m.maxSteps).toBe(20);
   });
 
   it('минимальный манифест (без опций)', () => {
     const m = parseManifest('spec: a\nprovider: b\nmodel: c\nrole: d\nmcp: e\n');
     expect(m.vaultRoot).toBeUndefined();
-    expect(m.maxSteps).toBeUndefined();
   });
 
   it('пустой текст → ошибка', () => {
@@ -291,14 +289,6 @@ describe('parseManifest', () => {
 
   it('обязательный путь отсутствует → ошибка', () => {
     expect(() => parseManifest('spec: a\nprovider: b\nmodel: c\nrole: d\n')).toThrow(/mcp/);
-  });
-
-  it('maxSteps не целое → ошибка', () => {
-    expect(() => parseManifest('spec: a\nprovider: b\nmodel: c\nrole: d\nmcp: e\nmaxSteps: 1.5\n')).toThrow(/maxSteps/);
-  });
-
-  it('maxSteps < 1 → ошибка', () => {
-    expect(() => parseManifest('spec: a\nprovider: b\nmodel: c\nrole: d\nmcp: e\nmaxSteps: 0\n')).toThrow(/maxSteps/);
   });
 });
 
