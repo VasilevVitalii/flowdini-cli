@@ -52,7 +52,7 @@ export async function startMcp(configPath: string): Promise<TFdMcpClient> {
       .map((c) => c.text ?? '')
       .join('\n');
     if (res.isError === true) {
-      throw new Error(`MCP ${tool}: ${text || '(пустое сообщение об ошибке)'}`);
+      throw new Error(`MCP ${tool}: ${text || '(empty error message)'}`);
     }
     return text;
   };

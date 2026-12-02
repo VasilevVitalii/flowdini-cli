@@ -10,26 +10,27 @@ import { run } from './driver.js';
 import { VERSION } from './version.js';
 
 function usage(): string {
-  return `flowdini — автономный рантайм (без Hermes/Codex)
+  return `flowdini — autonomous runner for fd-tasks: AI roles take turns writing a
+markdown task journal and work on database objects through a built-in MCP server.
 
-Использование:
-  flowdini run <taskDir|имя задачи> [flags]
+Usage:
+  flowdini run <taskDir|task name> [flags]
 
-Пути к конфигам берутся из манифеста flowdini.yaml (ищется от cwd/taskDir
-вверх по дереву; относительные пути — от каталога манифеста). Флаг CLI
-перебивает манифест; без манифеста — дефолты ./fd.*.yaml. <taskDir> — путь
-к задаче; если такого пути нет и в манифесте задан task (корень задач),
-значение трактуется как имя задачи внутри него.
+Config paths are taken from the flowdini.yaml manifest (searched upward from
+cwd/taskDir; relative paths are relative to the manifest directory). A CLI flag
+overrides the manifest; without a manifest, ./fd.*.yaml defaults are used.
+<taskDir> is a path to a task; if no such path exists and the manifest sets
+task (task root), the value is treated as a task name inside it.
 
 Flags:
-  --spec <path>          SPEC-файл (fd.spec.yaml); по умолчанию из манифеста, иначе ./fd.spec.yaml
-  --provider <path>      вендоры LLM (fd.provider.yaml); по умолчанию из манифеста, иначе ./fd.provider.yaml
-  --model <path>         каталог моделей (fd.model.yaml); по умолчанию из манифеста, иначе ./fd.model.yaml
-  --role <path>          роли → модели + права MCP (fd.role.yaml); по умолчанию из манифеста, иначе ./fd.role.yaml
-  --mcp <path>           каталог встроенных MCP-серверов (fd.mcp.yaml); по умолчанию из манифеста, иначе ./fd.mcp.yaml
-  --vault-root <path>    корень vault для context/fd-vault; по умолчанию из манифеста, иначе taskDir
-  --max-steps <n>        лимит шагов за запуск; по умолчанию 20
-  --dry-run              не писать в журнал (печатать раздел в stdout)
+  --spec <path>        SPEC file (fd.spec.yaml); default from manifest, else ./fd.spec.yaml
+  --provider <path>    LLM vendors (fd.provider.yaml); default from manifest, else ./fd.provider.yaml
+  --model <path>       model catalog (fd.model.yaml); default from manifest, else ./fd.model.yaml
+  --role <path>        roles -> models + MCP permissions (fd.role.yaml); default from manifest, else ./fd.role.yaml
+  --mcp <path>         built-in MCP server catalog (fd.mcp.yaml); default from manifest, else ./fd.mcp.yaml
+  --vault-root <path>  vault root for context/fd-vault; default from manifest, else taskDir
+  --max-steps <n>      step limit per run; default 20
+  --dry-run            do not write to the journal (print the section to stdout)
 `;
 }
 
@@ -42,14 +43,14 @@ function flags(argv: string[]): Record<string, string> {
   const out: Record<string, string> = {};
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (!a.startsWith('--')) throw new Error(`неожиданный аргумент: ${a}`);
+    if (!a.startsWith('--')) throw new Error(`unexpected argument: ${a}`);
     if (BOOL_FLAGS.has(a)) {
       out[a] = 'true';
       continue;
     }
-    if (!VALUE_FLAGS.has(a)) throw new Error(`неизвестный флаг: ${a}`);
+    if (!VALUE_FLAGS.has(a)) throw new Error(`unknown flag: ${a}`);
     const next = argv[i + 1];
-    if (next === undefined || next.startsWith('--')) throw new Error(`флаг ${a} требует значение`);
+    if (next === undefined || next.startsWith('--')) throw new Error(`flag ${a} requires a value`);
     out[a] = next;
     i++;
   }
@@ -98,7 +99,7 @@ async function main(): Promise<void> {
   const spec = await readSpec(specPath);
   const specErrors = validateSpec(spec);
   if (specErrors.length > 0) {
-    process.stderr.write('ошибки SPEC-конфига:\n');
+    process.stderr.write('SPEC config errors:\n');
     for (const e of specErrors) process.stderr.write(`  - ${e.path}: ${e.error}\n`);
     process.exit(1);
   }
@@ -106,7 +107,7 @@ async function main(): Promise<void> {
   const model = loadModelConfig(modelPath);
   const modelErrors = validateModelConfig(model, provider);
   if (modelErrors.length > 0) {
-    process.stderr.write('ошибки конфига моделей (fd.model.yaml):\n');
+    process.stderr.write('model config errors (fd.model.yaml):\n');
     for (const e of modelErrors) process.stderr.write(`  - ${e.name}: ${e.error}\n`);
     process.exit(1);
   }
@@ -114,7 +115,7 @@ async function main(): Promise<void> {
   const mcpCfg = loadMcpConfig(mcpPath);
   const mcpErrors = validateMcpConfig(mcpCfg, role);
   if (mcpErrors.length > 0) {
-    process.stderr.write('ошибки конфига MCP (fd.mcp.yaml / fd.role.yaml):\n');
+    process.stderr.write('MCP config errors (fd.mcp.yaml / fd.role.yaml):\n');
     for (const e of mcpErrors) process.stderr.write(`  - ${e.name}: ${e.error}\n`);
     process.exit(1);
   }
@@ -124,7 +125,7 @@ async function main(): Promise<void> {
   if (f['--max-steps'] !== undefined) {
     const n = Number(f['--max-steps']);
     if (!Number.isInteger(n) || n < 1) {
-      process.stderr.write(`--max-steps: ожидалось целое >= 1, получено «${f['--max-steps']}»\n`);
+      process.stderr.write(`--max-steps: expected an integer >= 1, got "${f['--max-steps']}"\n`);
       process.exit(2);
     }
     maxSteps = n;
@@ -140,7 +141,7 @@ async function main(): Promise<void> {
   for (const [alias, server] of Object.entries(mcpCfg.mcp)) {
     const spawn = BUILTIN_MCP[alias];
     if (spawn === undefined) {
-      process.stderr.write(`неизвестный встроенный MCP-сервер «${alias}» (известны: ${Object.keys(BUILTIN_MCP).join(', ')})\n`);
+      process.stderr.write(`unknown built-in MCP server "${alias}" (known: ${Object.keys(BUILTIN_MCP).join(', ')})\n`);
       process.exit(1);
     }
     if (server.config === undefined) continue; // объявлен в каталоге, но не подключён
@@ -164,39 +165,39 @@ async function main(): Promise<void> {
     });
     if (dryRun) {
       if (res.drySections.length > 0) {
-        console.log('=== dry-run: раздел, который агент написал бы ===');
+        console.log('=== dry-run: section the agent would write ===');
         for (const s of res.drySections) console.log(s);
-        console.log('=== конец dry-run (журнал и БД не изменены) ===');
+        console.log('=== end of dry-run (journal and DB unchanged) ===');
       }
       // Сбой/предупреждения в dry-run тоже видны: иначе авария молча падает в «открытых дуг нет».
       if (res.dryWarnings.length > 0) {
-        console.log('=== dry-run: предупреждения ===');
+        console.log('=== dry-run: warnings ===');
         for (const w of res.dryWarnings) console.log(`  ⚠ ${w}`);
       }
       if (res.errors.length > 0) {
-        console.log('ошибки:');
+        console.log('errors:');
         for (const e of res.errors) console.log(`  - ${e}`);
         process.exitCode = 1;
       }
       return;
     }
     if (res.steps > 0) {
-      console.log(`шагов выполнено: ${res.steps}`);
+      console.log(`steps completed: ${res.steps}`);
     }
     if (res.warnings.length > 0) {
-      console.log('предупреждения:');
+      console.log('warnings:');
       for (const w of res.warnings) console.log(`  ⚠ ${w}`);
     }
     if (res.errors.length > 0) {
-      console.log('ошибки:');
+      console.log('errors:');
       for (const e of res.errors) console.log(`  - ${e}`);
       process.exitCode = 1;
     } else if (res.stoppedFor !== null) {
-      console.log(`остановка: ждём «${res.stoppedFor}»`);
+      console.log(`stopping: waiting for "${res.stoppedFor}"`);
     } else if (res.hitMaxSteps) {
-      console.log(`достигнут лимит шагов (${res.steps}) — есть открытые дуги; запусти снова`);
+      console.log(`step limit reached (${res.steps}) — open arcs remain; run again`);
     } else {
-      console.log('открытых AI-дуг нет (DONE или затор)');
+      console.log('no open AI arcs (DONE or blocked)');
     }
   } finally {
     if (mcp !== undefined) await mcp.close();

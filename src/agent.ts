@@ -23,7 +23,7 @@ export async function runRole(opts: TFdRunRoleOpts): Promise<string> {
     const msg = await chat(opts.baseUrl, opts.apiKey, opts.model, messages, opts.tools);
     if (msg.tool_calls !== undefined && msg.tool_calls.length > 0) {
       if (opts.callTool === undefined) {
-        throw new Error(`LLM запросил инструмент ${msg.tool_calls[0].function.name}, но callTool не задан`);
+        throw new Error(`LLM requested tool ${msg.tool_calls[0].function.name}, but callTool is not set`);
       }
       messages.push(msg);
       for (const tc of msg.tool_calls) {
@@ -34,7 +34,7 @@ export async function runRole(opts: TFdRunRoleOpts): Promise<string> {
             const parsed = JSON.parse(tc.function.arguments) as unknown;
             // arguments обязан быть JSON-объектом; null/массив/примитив — нарушение формы.
             if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-              throw new Error(`LLM: arguments инструмента ${tc.function.name} не объект`);
+              throw new Error(`LLM: tool ${tc.function.name} arguments is not an object`);
             }
             args = parsed as Record<string, unknown>;
           }
@@ -48,5 +48,5 @@ export async function runRole(opts: TFdRunRoleOpts): Promise<string> {
     }
     return msg.content ?? '';
   }
-  throw new Error(`LLM: превышен лимит ходов (${maxTurns})`);
+  throw new Error(`LLM: turn limit exceeded (${maxTurns})`);
 }

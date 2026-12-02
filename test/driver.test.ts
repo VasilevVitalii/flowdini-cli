@@ -92,7 +92,7 @@ describe('makeLookup', () => {
     await expect(lookup('otherdb.dbo.sp_x')).resolves.toEqual({
       exists: null,
       kind: null,
-      reason: 'obj-path otherdb.dbo.sp_x: база "otherdb" не совпадает с connection "mssql"',
+      reason: 'obj-path otherdb.dbo.sp_x: database "otherdb" does not match connection "mssql"',
     });
   });
 });
@@ -114,7 +114,7 @@ describe('makeGetDefinition', () => {
       return '';
     });
     const get = makeGetDefinition(mcp, 'mssql');
-    await expect(get('dbo.x')).rejects.toThrow('не найден');
+    await expect(get('dbo.x')).rejects.toThrow('not found');
   });
 
   it('сбой соединения пробрасывается наружу', async () => {
@@ -132,14 +132,14 @@ describe('makeGetDefinition', () => {
   it('пустое определение — сбой, не «пустой» текст', async () => {
     const mcp = mockMcp(() => JSON.stringify({ ok: true, definitions: [{ definition: '   ' }] }));
     const get = makeGetDefinition(mcp, 'mssql');
-    await expect(get('dbo.x')).rejects.toThrow('пустое определение');
+    await expect(get('dbo.x')).rejects.toThrow('empty definition');
   });
   it('трёхчастный obj-path с БД, не совпадающей с connection → бросает', async () => {
     const mcp = mockMcp(() => {
       throw new Error('не должен вызываться');
     });
     const get = makeGetDefinition(mcp, 'mssql');
-    await expect(get('otherdb.dbo.sp_x')).rejects.toThrow('не совпадает с connection');
+    await expect(get('otherdb.dbo.sp_x')).rejects.toThrow('does not match connection');
   });
 });
 
@@ -213,7 +213,7 @@ describe('snapshotDefinitions', () => {
       errors,
     );
     expect(defs).toEqual([]);
-    expect(errors).toEqual(['snapshot: dbo.a: объекта нет в БД']);
+    expect(errors).toEqual(['snapshot: dbo.a: object not in DB']);
   });
 
   it('сбой MCP → ошибка с текстом, объект пропущен', async () => {
@@ -305,7 +305,7 @@ describe('buildCrash', () => {
   it('маркер без свойств; ошибки и ответ AI — в ~~~-fence', () => {
     const c = buildCrash(['chat.md: broken link: "[[#ISSUE 9]]"'], '## BUG\n[fd-from:: AI.REVIEWER]');
     expect(c).toBe(
-      '# CRASH 1\n\nПроцесс остановлен из-за непредвиденной ошибки. Разбери, исправь, удали этот раздел и перезапусти.\n\nОшибки:\n\n~~~\nchat.md: broken link: "[[#ISSUE 9]]"\n~~~\n\nОтвет AI, породивший ошибки:\n\n~~~\n## BUG\n[fd-from:: AI.REVIEWER]\n~~~',
+      '# CRASH 1\n\nProcess stopped due to an unexpected error. Investigate, fix, delete this section and restart.\n\nErrors:\n\n~~~\nchat.md: broken link: "[[#ISSUE 9]]"\n~~~\n\nAI response that caused the errors:\n\n~~~\n## BUG\n[fd-from:: AI.REVIEWER]\n~~~',
     );
   });
 

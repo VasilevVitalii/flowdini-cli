@@ -61,7 +61,7 @@ function nextL1Number(content: TFdContent, title: string): number {
     if (l1.title === title && l1.idx > max) max = l1.idx;
   }
   if (max >= Number.MAX_SAFE_INTEGER) {
-    throw new Error(`nextL1Number: номер раздела «${title}» достиг MAX_SAFE_INTEGER — журнал не может расти дальше`);
+    throw new Error(`nextL1Number: section "${title}" reached MAX_SAFE_INTEGER — journal cannot grow further`);
   }
   return max + 1;
 }
@@ -231,7 +231,7 @@ async function buildSystemPrompt(
     const p = resolve(vaultRoot, f);
     const text = await readIfExists(p);
     if (text === null) {
-      throw new Error(`SPEC context «${f}» не читается (${p}): обязательный минимум контекста роли ${role} недоступен`);
+      throw new Error(`SPEC context "${f}" is unreadable (${p}): required minimum context for role ${role} is unavailable`);
     }
     lines.push(`Контекст из «${f}»:`);
     lines.push('```');
@@ -387,15 +387,15 @@ export function buildCrash(errors: string[], rawAnswer?: string): string {
   const out = [
     '# CRASH 1',
     '',
-    'Процесс остановлен из-за непредвиденной ошибки. Разбери, исправь, удали этот раздел и перезапусти.',
+    'Process stopped due to an unexpected error. Investigate, fix, delete this section and restart.',
   ];
   const body = rawAnswer !== undefined && rawAnswer.trim() !== '' ? rawAnswer.trimEnd() : '';
   const fence = crashFence(...errors, body);
   if (errors.length > 0) {
-    out.push('', 'Ошибки:', '', fence, ...errors, fence);
+    out.push('', 'Errors:', '', fence, ...errors, fence);
   }
   if (body !== '') {
-    out.push('', 'Ответ AI, породивший ошибки:', '', fence, body, fence);
+    out.push('', 'AI response that caused the errors:', '', fence, body, fence);
   }
   return out.join('\n');
 }
@@ -597,7 +597,7 @@ export function makeLookup(mcp: TFdMcpClient, connection: string): TFdDbLookup {
   return async (objPath: string) => {
     const { name, schema, dbPrefix } = splitObjPath(objPath);
     if (dbPrefix !== undefined && dbPrefix !== connection) {
-      return { exists: null, kind: null, reason: `obj-path ${objPath}: база "${dbPrefix}" не совпадает с connection "${connection}"` };
+      return { exists: null, kind: null, reason: `obj-path ${objPath}: database "${dbPrefix}" does not match connection "${connection}"` };
     }
     for (const kind of DB_KINDS) {
       let probe: TProbe;
@@ -618,21 +618,21 @@ export function makeGetDefinition(mcp: TFdMcpClient, connection: string): TFdGet
   return async (objPath: string) => {
     const { name, schema, dbPrefix } = splitObjPath(objPath);
     if (dbPrefix !== undefined && dbPrefix !== connection) {
-      throw new Error(`obj-path ${objPath}: база "${dbPrefix}" не совпадает с connection "${connection}"`);
+      throw new Error(`obj-path ${objPath}: database "${dbPrefix}" does not match connection "${connection}"`);
     }
     for (const kind of DB_KINDS) {
       const probe = await probeDefinition(mcp, connection, name, schema, kind);
       if (probe === 'notfound') continue;
       if (probe === 'okfalse') {
-        throw new Error(`get_definition: ${objPath}: ok:false (сбой, не «объекта нет»)`);
+        throw new Error(`get_definition: ${objPath}: ok:false (failure, not "not found")`);
       }
       const definition = probe.definitions[0].definition;
       if (definition === undefined || definition.trim() === '') {
-        throw new Error(`get_definition: ${objPath}: пустое определение`);
+        throw new Error(`get_definition: ${objPath}: empty definition`);
       }
       return definition;
     }
-    throw new Error(`объект ${objPath} не найден (ни procedure/function/view)`);
+    throw new Error(`object ${objPath} not found (neither procedure/function/view)`);
   };
 }
 
@@ -648,7 +648,7 @@ export function snapshotDefinitions(
     onError: (objPath, e) => {
       errors.push(
         isNotFoundError(e)
-          ? `snapshot: ${objPath}: объекта нет в БД`
+          ? `snapshot: ${objPath}: object not in DB`
           : `snapshot: ${objPath}: ${String((e as Error)?.message ?? e)}`,
       );
     },
@@ -658,12 +658,12 @@ export function snapshotDefinitions(
 function roleTools(names: string[], role: string, mcp?: TFdMcpClient): TFdMcpTool[] | undefined {
   if (names.length === 0) return undefined;
   if (mcp === undefined) {
-    throw new Error(`роль ${role} требует инструменты ${names.join(', ')}, но MCP-клиент не задан`);
+    throw new Error(`role ${role} requires tools ${names.join(', ')}, but no MCP client is set`);
   }
   const available = new Set(mcp.tools.map((t) => t.name));
   const missing = names.filter((n) => !available.has(n));
   if (missing.length > 0) {
-    throw new Error(`роль ${role}: инструменты недоступны у MCP: ${missing.join(', ')}`);
+    throw new Error(`role ${role}: tools unavailable from MCP: ${missing.join(', ')}`);
   }
   return mcp.tools.filter((t) => names.includes(t.name));
 }
@@ -716,7 +716,7 @@ export async function run(opts: TFdRunOptions): Promise<TFdRunResult> {
   // `run()` — публичный API: лимит шагов обязан быть целым >= 1, иначе цикл ведёт
   // себя недетерминированно (дробный maxSteps даёт лишний проход).
   if (!Number.isInteger(maxSteps) || maxSteps < 1) {
-    throw new Error(`maxSteps должен быть целым >= 1, получено ${JSON.stringify(maxSteps)}`);
+    throw new Error(`maxSteps must be an integer >= 1, got ${JSON.stringify(maxSteps)}`);
   }
   const fixMode = opts.spec.fixMode ?? 'item';
   const result: TFdRunResult = { steps: 0, stoppedFor: null, errors: [], warnings: [], hitMaxSteps: false, drySections: [], dryWarnings: [] };
@@ -739,7 +739,7 @@ export async function run(opts: TFdRunOptions): Promise<TFdRunResult> {
   // R4: незакрытый fence в конце журнала — битое состояние: следующий раздел (включая
   // `# CRASH`) попал бы внутрь fence и не распарсился. Стоп до агента.
   if (hasOpenFence(journal)) {
-    result.errors.push('журнал заканчивается незакрытым fence — закрой его и перезапусти');
+    result.errors.push('journal ends with an unclosed fence — close it and restart');
     return result;
   }
 
@@ -748,7 +748,7 @@ export async function run(opts: TFdRunOptions): Promise<TFdRunResult> {
     if (step === null) {
       // Движок останавливает на CRASH так же, как на DONE; здесь различаем причину.
       if (isCrashed(content)) {
-        result.errors.push('журнал содержит # CRASH — разбери, исправь, удали раздел и перезапусти');
+        result.errors.push('journal contains # CRASH — investigate, fix, delete the section and restart');
       }
       break;
     }
@@ -767,7 +767,7 @@ export async function run(opts: TFdRunOptions): Promise<TFdRunResult> {
     // детерминированный стоп с подсказкой, а не тихий цикл.
     if (!roleCovers(addressedRole, role)) {
       result.errors.push(
-        `роль ${role} не покрывает адресата дуги ${addressedRole}: адресуйте ISSUE роли, которую покрывает исполнитель (${step.section ?? 'свободный раздел'})`,
+        `role ${role} does not cover arc addressee ${addressedRole}: address ISSUE to a role the executor covers (${step.section ?? 'free section'})`,
       );
       break;
     }
@@ -777,14 +777,14 @@ export async function run(opts: TFdRunOptions): Promise<TFdRunResult> {
     const brief = roleBrief(opts.spec, role, content);
     const roleEntry = resolveRole(opts.role, role);
     if (roleEntry === undefined) {
-      result.errors.push(`роль ${role}: не задан model в fd.role.yaml`);
+      result.errors.push(`role ${role}: no model set in fd.role.yaml`);
       break;
     }
     const model = roleEntry.model;
     const allowNames = roleMcpAllow(roleEntry);
     const provider = resolveModel(opts.provider, opts.model, model);
     if (provider === null) {
-      result.errors.push(`роль ${role}: модель ${model} не закреплена ни за одним провайдером`);
+      result.errors.push(`role ${role}: model ${model} is not bound to any provider`);
       break;
     }
     const gate = step.section === 'REVIEW' && gateDue(content, opts.spec);
@@ -848,15 +848,15 @@ export async function run(opts: TFdRunOptions): Promise<TFdRunResult> {
             if (opts.dryRun) {
               // dry-run: не бросаем (иначе catch запишет CRASH в журнал), а фиксируем
               // недозволенный вызов для вывода и даём агенту дописать раздел.
-              result.dryWarnings.push(`${n} (роль ${role})`);
-              return JSON.stringify({ ok: false, forbidden: true, note: `инструмент ${n} не разрешён роли ${role}` });
+              result.dryWarnings.push(`${n} (role ${role})`);
+              return JSON.stringify({ ok: false, forbidden: true, note: `tool ${n} is not allowed for role ${role}` });
             }
             // Недозволенный вызов в обычном прогоне: оставляем след + сообщаем агенту.
-            result.warnings.push(`${n} (роль ${role})`);
-            throw new Error(`инструмент ${n} не разрешён роли ${role}`);
+            result.warnings.push(`${n} (role ${role})`);
+            throw new Error(`tool ${n} is not allowed for role ${role}`);
           }
           if (verdict === 'skip') {
-            return JSON.stringify({ ok: true, skipped: true, note: 'dry-run: БД не изменялась' });
+            return JSON.stringify({ ok: true, skipped: true, note: 'dry-run: DB unchanged' });
           }
           return opts.mcp!.call(n, a);
         }
@@ -905,7 +905,7 @@ export async function run(opts: TFdRunOptions): Promise<TFdRunResult> {
             try {
               manifest = JSON.parse(baselineManifest) as { objects?: Array<{ objPath?: string }> };
             } catch {
-              result.errors.push('baseline manifest.json не читается — удалите snapshots/baseline/ и перезапустите');
+              result.errors.push('baseline manifest.json is unreadable — delete snapshots/baseline/ and restart');
               break;
             }
             const manifestPaths = new Set((manifest.objects ?? []).map((o) => o.objPath).filter((p) => p !== undefined && p.trim() !== '') as string[]);
@@ -989,18 +989,18 @@ export async function run(opts: TFdRunOptions): Promise<TFdRunResult> {
       const after = level1List(content);
       const added = after.filter((l) => !before.some((b) => b.title === l.title && b.idx === l.idx));
       if (added.length !== 1) {
-        errs.push({ relativeFileName: CHAT_FILE, error: `свободный ход: ожидался ровно один новый L1-раздел, получено ${added.length}` });
+        errs.push({ relativeFileName: CHAT_FILE, error: `free move: expected exactly one new L1 section, got ${added.length}` });
       } else if (added[0].title !== 'ISSUE' && added[0].title !== 'QUESTIONS') {
-        errs.push({ relativeFileName: CHAT_FILE, error: `свободный ход: недопустимый тип раздела «${added[0].title}» (допустимы ISSUE, QUESTIONS)` });
+        errs.push({ relativeFileName: CHAT_FILE, error: `free move: invalid section type "${added[0].title}" (allowed: ISSUE, QUESTIONS)` });
       }
       if (openArcs(content).some((a) => a.addr === step.arc.addr)) {
-        errs.push({ relativeFileName: CHAT_FILE, error: `свободный ход: раздел не закрыл входную дугу ${step.arc.addr}` });
+        errs.push({ relativeFileName: CHAT_FILE, error: `free move: section did not close the input arc ${step.arc.addr}` });
       }
     }
     // C3: тело CODE и item-FIX не должно содержать заголовков — их проставляет хост,
     // L2/L3 из прозы модели стали бы подтопиками и подделали маршрут дуг.
     if ((step.section === 'CODE' || (step.section === 'FIX' && fixMode === 'item')) && hasHeadings(sanitized)) {
-      errs.push({ relativeFileName: CHAT_FILE, error: `тело ${step.section} не должно содержать заголовков (их проставляет хост)` });
+      errs.push({ relativeFileName: CHAT_FILE, error: `${step.section} body must not contain headings (the host stamps them)` });
     } else {
       try {
         errs = await taskCheck(opts.taskDir, {
@@ -1019,7 +1019,7 @@ export async function run(opts: TFdRunOptions): Promise<TFdRunResult> {
         (it) => it.topic.level1?.title === 'REVIEW' && it.topic.level1.idx === l1Number && it.topic.level2?.title === 'Q',
       );
       if (!hasGateQ) {
-        errs.push({ relativeFileName: CHAT_FILE, error: `gate due: REVIEW ${l1Number} должен начинаться с ## Q к HUMAN.CODER` });
+        errs.push({ relativeFileName: CHAT_FILE, error: `gate due: REVIEW ${l1Number} must start with ## Q to HUMAN.CODER` });
       }
     }
     if (errs.length > 0) {

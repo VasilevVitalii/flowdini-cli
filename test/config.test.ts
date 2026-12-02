@@ -38,15 +38,15 @@ describe('parseProviderConfig', () => {
   });
 
   it('корень не объект → ошибка', () => {
-    expect(() => parseProviderConfig('- a\n')).toThrow(/корень/);
+    expect(() => parseProviderConfig('- a\n')).toThrow(/root/);
   });
 
   it('вендор не объект (null) → ошибка', () => {
-    expect(() => parseProviderConfig('provider:\n  x: null\n')).toThrow(/объектом/);
+    expect(() => parseProviderConfig('provider:\n  x: null\n')).toThrow(/must be an object/);
   });
 
   it('неизвестный ключ верхнего уровня → ошибка', () => {
-    expect(() => parseProviderConfig('provider: {}\nmodels: {}\n')).toThrow(/неизвестный ключ/);
+    expect(() => parseProviderConfig('provider: {}\nmodels: {}\n')).toThrow(/unknown key/);
   });
 });
 
@@ -77,15 +77,15 @@ describe('parseModelConfig', () => {
   });
 
   it('корень не объект → ошибка', () => {
-    expect(() => parseModelConfig('- a\n')).toThrow(/корень/);
+    expect(() => parseModelConfig('- a\n')).toThrow(/root/);
   });
 
   it('модель не объект (null) → ошибка', () => {
-    expect(() => parseModelConfig('model:\n  x: null\n')).toThrow(/объектом/);
+    expect(() => parseModelConfig('model:\n  x: null\n')).toThrow(/must be an object/);
   });
 
   it('неизвестный ключ верхнего уровня → ошибка', () => {
-    expect(() => parseModelConfig('model: {}\nprovider: {}\n')).toThrow(/неизвестный ключ/);
+    expect(() => parseModelConfig('model: {}\nprovider: {}\n')).toThrow(/unknown key/);
   });
 });
 
@@ -130,7 +130,7 @@ describe('validateModelConfig', () => {
     const pc = parseProviderConfig('provider: {}\n');
     const mc = parseModelConfig('model:\n  m1:\n    vendor: ghost\n');
     expect(validateModelConfig(mc, pc)).toEqual([
-      { name: 'm1', error: 'vendor «ghost» не найден в fd.provider.yaml' },
+      { name: 'm1', error: 'vendor "ghost" not found in fd.provider.yaml' },
     ]);
   });
 });
@@ -158,13 +158,13 @@ describe('parseRoleConfig', () => {
   });
 
   it('неизвестный ключ верхнего уровня → ошибка', () => {
-    expect(() => parseRoleConfig('role: {}\nmodel: {}\n')).toThrow(/неизвестный ключ/);
+    expect(() => parseRoleConfig('role: {}\nmodel: {}\n')).toThrow(/unknown key/);
   });
 
   it('allow не массив строк → ошибка', () => {
     expect(() =>
       parseRoleConfig('role:\n  AI.CODER:\n    model: m\n    mcp:\n      database:\n        allow: [1]\n'),
-    ).toThrow(/массивом строк/);
+    ).toThrow(/array of strings/);
   });
 });
 
@@ -230,7 +230,7 @@ describe('parseMcpConfig', () => {
   });
 
   it('неизвестный ключ сервера → ошибка', () => {
-    expect(() => parseMcpConfig('mcp:\n  database:\n    server: s\n')).toThrow(/неизвестный ключ/);
+    expect(() => parseMcpConfig('mcp:\n  database:\n    server: s\n')).toThrow(/unknown key/);
   });
 
   it('config не строка → ошибка', () => {
@@ -286,7 +286,7 @@ describe('parseManifest', () => {
   it('неизвестный ключ (connection) → ошибка', () => {
     expect(() =>
       parseManifest('spec: a\nprovider: b\nmodel: c\nrole: d\nmcp: e\nconnection: aw\n'),
-    ).toThrow(/неизвестный ключ «connection»/);
+    ).toThrow(/unknown key "connection"/);
   });
 
   it('обязательный путь отсутствует → ошибка', () => {

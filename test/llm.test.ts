@@ -52,7 +52,7 @@ describe('chat', () => {
       ok: true,
       json: async () => ({ choices: [{ message: { role: 'assistant', content: 'частичный ответ' }, finish_reason: 'length' }] }),
     }));
-    await expect(chat('https://x', 'k', 'm', [])).rejects.toThrow(/обрезан/);
+    await expect(chat('https://x', 'k', 'm', [])).rejects.toThrow(/truncated/);
   });
 
   it('пустое тело без tool_calls → throw', async () => {
@@ -60,7 +60,7 @@ describe('chat', () => {
       ok: true,
       json: async () => ({ choices: [{ message: { role: 'assistant', content: null } }] }),
     }));
-    await expect(chat('https://x', 'k', 'm', [])).rejects.toThrow(/пустое тело/);
+    await expect(chat('https://x', 'k', 'm', [])).rejects.toThrow(/empty response body/);
   });
 
   it('ответ только с tool_calls (content null) — валиден', async () => {

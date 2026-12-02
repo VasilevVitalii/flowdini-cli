@@ -37,26 +37,26 @@ export function parseProviderConfig(text: string): TFdProviderRegistry {
   const raw = parseYaml(text) as unknown;
   if (raw === null || raw === undefined) return { provider: {} };
   if (typeof raw !== 'object' || Array.isArray(raw)) {
-    throw new Error('provider: корень должен быть объектом (mapping)');
+    throw new Error('provider: root must be an object (mapping)');
   }
   const obj = raw as Record<string, unknown>;
   for (const k of Object.keys(obj)) {
-    if (k !== 'provider') throw new Error(`provider: неизвестный ключ «${k}»`);
+    if (k !== 'provider') throw new Error(`provider: unknown key "${k}"`);
   }
   const provider = obj.provider ?? {};
   if (typeof provider !== 'object' || provider === null || Array.isArray(provider)) {
-    throw new Error('provider: поле provider должно быть объектом');
+    throw new Error('provider: field "provider" must be an object');
   }
   const cfg: TFdProviderRegistry = { provider: provider as Record<string, TFdProviderConfig> };
   for (const [name, p] of Object.entries(cfg.provider)) {
     if (typeof p !== 'object' || p === null || Array.isArray(p)) {
-      throw new Error(`provider.${name}: вендор должен быть объектом`);
+      throw new Error(`provider.${name}: vendor must be an object`);
     }
     if (typeof p.baseUrl !== 'string' || p.baseUrl === '') {
-      throw new Error(`provider.${name}.baseUrl: обязателен`);
+      throw new Error(`provider.${name}.baseUrl: required`);
     }
     if (typeof p.apiKey !== 'string' || p.apiKey === '') {
-      throw new Error(`provider.${name}.apiKey: обязателен`);
+      throw new Error(`provider.${name}.apiKey: required`);
     }
   }
   return cfg;
@@ -66,26 +66,26 @@ export function parseModelConfig(text: string): TFdModelRegistry {
   const raw = parseYaml(text) as unknown;
   if (raw === null || raw === undefined) return { model: {} };
   if (typeof raw !== 'object' || Array.isArray(raw)) {
-    throw new Error('model: корень должен быть объектом (mapping)');
+    throw new Error('model: root must be an object (mapping)');
   }
   const obj = raw as Record<string, unknown>;
   for (const k of Object.keys(obj)) {
-    if (k !== 'model') throw new Error(`model: неизвестный ключ «${k}»`);
+    if (k !== 'model') throw new Error(`model: unknown key "${k}"`);
   }
   const model = obj.model ?? {};
   if (typeof model !== 'object' || model === null || Array.isArray(model)) {
-    throw new Error('model: поле model должно быть объектом');
+    throw new Error('model: field "model" must be an object');
   }
   const cfg: TFdModelRegistry = { model: model as Record<string, TFdModelEntry> };
   for (const [name, m] of Object.entries(cfg.model)) {
     if (typeof m !== 'object' || m === null || Array.isArray(m)) {
-      throw new Error(`model.${name}: модель должна быть объектом`);
+      throw new Error(`model.${name}: model must be an object`);
     }
     if (typeof m.vendor !== 'string' || m.vendor === '') {
-      throw new Error(`model.${name}.vendor: обязателен`);
+      throw new Error(`model.${name}.vendor: required`);
     }
     if (m.vendorModel !== undefined && (typeof m.vendorModel !== 'string' || m.vendorModel === '')) {
-      throw new Error(`model.${name}.vendorModel: должен быть непустой строкой`);
+      throw new Error(`model.${name}.vendorModel: must be a non-empty string`);
     }
   }
   return cfg;
@@ -107,7 +107,7 @@ export function validateModelConfig(
   const errs: Array<{ name: string; error: string }> = [];
   for (const [name, entry] of Object.entries(modelCfg.model)) {
     if (providerCfg.provider[entry.vendor] === undefined) {
-      errs.push({ name, error: `vendor «${entry.vendor}» не найден в fd.provider.yaml` });
+      errs.push({ name, error: `vendor "${entry.vendor}" not found in fd.provider.yaml` });
     }
   }
   return errs;
@@ -123,7 +123,7 @@ export function resolveModel(
   if (entry === undefined) return null;
   const vendor = providerCfg.provider[entry.vendor];
   if (vendor === undefined) {
-    throw new Error(`model ${name}: vendor «${entry.vendor}» не найден в fd.provider.yaml`);
+    throw new Error(`model ${name}: vendor "${entry.vendor}" not found in fd.provider.yaml`);
   }
   const vendorModel = entry.vendorModel ?? name;
   return { baseUrl: vendor.baseUrl.replace(/\/+$/, ''), apiKey: vendor.apiKey, vendorModel };
@@ -183,44 +183,44 @@ export function parseRoleConfig(text: string): TFdRoleRegistry {
   const raw = parseYaml(text) as unknown;
   if (raw === null || raw === undefined) return { role: {} };
   if (typeof raw !== 'object' || Array.isArray(raw)) {
-    throw new Error('role: корень должен быть объектом (mapping)');
+    throw new Error('role: root must be an object (mapping)');
   }
   const obj = raw as Record<string, unknown>;
   for (const k of Object.keys(obj)) {
-    if (k !== 'role') throw new Error(`role: неизвестный ключ «${k}»`);
+    if (k !== 'role') throw new Error(`role: unknown key "${k}"`);
   }
   const role = obj.role ?? {};
   if (typeof role !== 'object' || role === null || Array.isArray(role)) {
-    throw new Error('role: поле role должно быть объектом');
+    throw new Error('role: field "role" must be an object');
   }
   const cfg: TFdRoleRegistry = { role: {} };
   for (const [name, r] of Object.entries(role as Record<string, unknown>)) {
     if (typeof r !== 'object' || r === null || Array.isArray(r)) {
-      throw new Error(`role.${name}: роль должна быть объектом`);
+      throw new Error(`role.${name}: role must be an object`);
     }
     const entry = r as Record<string, unknown>;
     for (const k of Object.keys(entry)) {
-      if (k !== 'model' && k !== 'mcp') throw new Error(`role.${name}: неизвестный ключ «${k}»`);
+      if (k !== 'model' && k !== 'mcp') throw new Error(`role.${name}: unknown key "${k}"`);
     }
     if (typeof entry.model !== 'string' || entry.model === '') {
-      throw new Error(`role.${name}.model: обязателен (непустая строка)`);
+      throw new Error(`role.${name}.model: required (non-empty string)`);
     }
     let mcp: Record<string, TFdRoleMcpAllow> | undefined;
     if (entry.mcp !== undefined) {
       if (typeof entry.mcp !== 'object' || entry.mcp === null || Array.isArray(entry.mcp)) {
-        throw new Error(`role.${name}.mcp: должен быть объектом`);
+        throw new Error(`role.${name}.mcp: must be an object`);
       }
       mcp = {};
       for (const [alias, aeRaw] of Object.entries(entry.mcp as Record<string, unknown>)) {
         if (typeof aeRaw !== 'object' || aeRaw === null || Array.isArray(aeRaw)) {
-          throw new Error(`role.${name}.mcp.${alias}: должен быть объектом`);
+          throw new Error(`role.${name}.mcp.${alias}: must be an object`);
         }
         const ae = aeRaw as Record<string, unknown>;
         for (const k of Object.keys(ae)) {
-          if (k !== 'allow') throw new Error(`role.${name}.mcp.${alias}: неизвестный ключ «${k}»`);
+          if (k !== 'allow') throw new Error(`role.${name}.mcp.${alias}: unknown key "${k}"`);
         }
         if (ae.allow !== undefined && (!Array.isArray(ae.allow) || ae.allow.some((t) => typeof t !== 'string'))) {
-          throw new Error(`role.${name}.mcp.${alias}.allow: должен быть массивом строк`);
+          throw new Error(`role.${name}.mcp.${alias}.allow: must be an array of strings`);
         }
         mcp[alias] = { allow: ae.allow as string[] | undefined };
       }
@@ -234,30 +234,30 @@ export function parseMcpConfig(text: string): TFdMcpConfig {
   const raw = parseYaml(text) as unknown;
   if (raw === null || raw === undefined) return { mcp: {} };
   if (typeof raw !== 'object' || Array.isArray(raw)) {
-    throw new Error('mcp: корень должен быть объектом (mapping)');
+    throw new Error('mcp: root must be an object (mapping)');
   }
   const obj = raw as Record<string, unknown>;
   for (const k of Object.keys(obj)) {
-    if (k !== 'mcp') throw new Error(`mcp: неизвестный ключ «${k}»`);
+    if (k !== 'mcp') throw new Error(`mcp: unknown key "${k}"`);
   }
   const m = obj.mcp ?? {};
   if (typeof m !== 'object' || m === null || Array.isArray(m)) {
-    throw new Error('mcp: поле mcp должно быть объектом');
+    throw new Error('mcp: field "mcp" must be an object');
   }
   const cfg: TFdMcpConfig = { mcp: {} };
   for (const [alias, sRaw] of Object.entries(m as Record<string, unknown>)) {
     if (typeof sRaw !== 'object' || sRaw === null || Array.isArray(sRaw)) {
-      throw new Error(`mcp.${alias}: сервер должен быть объектом`);
+      throw new Error(`mcp.${alias}: server must be an object`);
     }
     const s = sRaw as Record<string, unknown>;
     for (const k of Object.keys(s)) {
-      if (k !== 'config' && k !== 'connection') throw new Error(`mcp.${alias}: неизвестный ключ «${k}»`);
+      if (k !== 'config' && k !== 'connection') throw new Error(`mcp.${alias}: unknown key "${k}"`);
     }
     if (s.config !== undefined && (typeof s.config !== 'string' || s.config === '')) {
-      throw new Error(`mcp.${alias}.config: должен быть непустой строкой`);
+      throw new Error(`mcp.${alias}.config: must be a non-empty string`);
     }
     if (s.connection !== undefined && (typeof s.connection !== 'string' || s.connection === '')) {
-      throw new Error(`mcp.${alias}.connection: должен быть непустой строкой`);
+      throw new Error(`mcp.${alias}.connection: must be a non-empty string`);
     }
     cfg.mcp[alias] = {
       config: s.config as string | undefined,
@@ -277,7 +277,7 @@ export function validateMcpConfig(
   for (const [role, entry] of Object.entries(roleCfg.role)) {
     for (const alias of Object.keys(entry.mcp ?? {})) {
       if (mcpCfg.mcp[alias] === undefined) {
-        errs.push({ name: role, error: `mcp.${alias}: сервер не объявлен в fd.mcp.yaml` });
+        errs.push({ name: role, error: `mcp.${alias}: server not declared in fd.mcp.yaml` });
       }
     }
   }
@@ -315,31 +315,31 @@ const MANIFEST_REQUIRED = ['spec', 'provider', 'model', 'role', 'mcp'] as const;
 export function parseManifest(text: string): TFdManifest {
   const raw = parseYaml(text) as unknown;
   if (raw === null || raw === undefined) {
-    throw new Error('manifest: пустой файл — обязательны spec/provider/model/role/mcp');
+    throw new Error('manifest: empty file — spec/provider/model/role/mcp are required');
   }
   if (typeof raw !== 'object' || Array.isArray(raw)) {
-    throw new Error('manifest: корень должен быть объектом (mapping)');
+    throw new Error('manifest: root must be an object (mapping)');
   }
   const obj = raw as Record<string, unknown>;
   for (const k of Object.keys(obj)) {
-    if (!MANIFEST_KEYS.has(k)) throw new Error(`manifest: неизвестный ключ «${k}»`);
+    if (!MANIFEST_KEYS.has(k)) throw new Error(`manifest: unknown key "${k}"`);
   }
   for (const key of MANIFEST_REQUIRED) {
     if (typeof obj[key] !== 'string' || obj[key] === '') {
-      throw new Error(`manifest.${key}: обязателен (непустой путь)`);
+      throw new Error(`manifest.${key}: required (non-empty path)`);
     }
   }
   let task: string | undefined;
   if (obj.task !== undefined) {
     if (typeof obj.task !== 'string' || obj.task === '') {
-      throw new Error('manifest.task: должен быть непустой строкой');
+      throw new Error('manifest.task: must be a non-empty string');
     }
     task = obj.task;
   }
   let vaultRoot: string | undefined;
   if (obj.vaultRoot !== undefined) {
     if (typeof obj.vaultRoot !== 'string' || obj.vaultRoot === '') {
-      throw new Error('manifest.vaultRoot: должен быть непустой строкой');
+      throw new Error('manifest.vaultRoot: must be a non-empty string');
     }
     vaultRoot = obj.vaultRoot;
   }
