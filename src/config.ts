@@ -294,8 +294,8 @@ export function loadMcpConfig(path: string): TFdMcpConfig {
 
 // ---------------------------------------------------------------------------
 // Манифест flowdini.yaml — «рут» проекта (лежит в корне, как package.json).
-// Содержит пути к пяти конфигам + опц. vaultRoot. Имя соединения БД
-// (`connection`) здесь НЕ живёт — оно в fd.mcp.yaml; любой иной ключ — fail-closed.
+// Содержит пути к конфигам + опц. task (корень задач) и vaultRoot. Имя соединения
+// БД (`connection`) здесь НЕ живёт — оно в fd.mcp.yaml; любой иной ключ — fail-closed.
 // ---------------------------------------------------------------------------
 
 /** Манифест проекта: пути к конфигам, относительные к каталогу самого манифеста. */
@@ -305,10 +305,11 @@ export interface TFdManifest {
   model: string;
   role: string;
   mcp: string;
+  task?: string;
   vaultRoot?: string;
 }
 
-const MANIFEST_KEYS = new Set(['spec', 'provider', 'model', 'role', 'mcp', 'vaultRoot']);
+const MANIFEST_KEYS = new Set(['spec', 'provider', 'model', 'role', 'mcp', 'task', 'vaultRoot']);
 const MANIFEST_REQUIRED = ['spec', 'provider', 'model', 'role', 'mcp'] as const;
 
 export function parseManifest(text: string): TFdManifest {
@@ -328,6 +329,13 @@ export function parseManifest(text: string): TFdManifest {
       throw new Error(`manifest.${key}: обязателен (непустой путь)`);
     }
   }
+  let task: string | undefined;
+  if (obj.task !== undefined) {
+    if (typeof obj.task !== 'string' || obj.task === '') {
+      throw new Error('manifest.task: должен быть непустой строкой');
+    }
+    task = obj.task;
+  }
   let vaultRoot: string | undefined;
   if (obj.vaultRoot !== undefined) {
     if (typeof obj.vaultRoot !== 'string' || obj.vaultRoot === '') {
@@ -341,6 +349,7 @@ export function parseManifest(text: string): TFdManifest {
     model: obj.model as string,
     role: obj.role as string,
     mcp: obj.mcp as string,
+    task,
     vaultRoot,
   };
 }

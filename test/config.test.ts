@@ -262,18 +262,20 @@ describe('validateMcpConfig', () => {
 describe('parseManifest', () => {
   it('парсит полный манифест', () => {
     const m = parseManifest(
-      'spec: flowdini/fd.spec.yaml\nprovider: flowdini/fd.provider.yaml\nmodel: flowdini/fd.model.yaml\nrole: flowdini/fd.role.yaml\nmcp: flowdini/fd.mcp.yaml\nvaultRoot: flowdini/knowledge\n',
+      'spec: flowdini/fd.spec.yaml\nprovider: flowdini/fd.provider.yaml\nmodel: flowdini/fd.model.yaml\nrole: flowdini/fd.role.yaml\nmcp: flowdini/fd.mcp.yaml\ntask: tasks\nvaultRoot: flowdini/knowledge\n',
     );
     expect(m.spec).toBe('flowdini/fd.spec.yaml');
     expect(m.provider).toBe('flowdini/fd.provider.yaml');
     expect(m.model).toBe('flowdini/fd.model.yaml');
     expect(m.role).toBe('flowdini/fd.role.yaml');
     expect(m.mcp).toBe('flowdini/fd.mcp.yaml');
+    expect(m.task).toBe('tasks');
     expect(m.vaultRoot).toBe('flowdini/knowledge');
   });
 
   it('минимальный манифест (без опций)', () => {
     const m = parseManifest('spec: a\nprovider: b\nmodel: c\nrole: d\nmcp: e\n');
+    expect(m.task).toBeUndefined();
     expect(m.vaultRoot).toBeUndefined();
   });
 
@@ -289,6 +291,10 @@ describe('parseManifest', () => {
 
   it('обязательный путь отсутствует → ошибка', () => {
     expect(() => parseManifest('spec: a\nprovider: b\nmodel: c\nrole: d\n')).toThrow(/mcp/);
+  });
+
+  it('task пустая строка → ошибка', () => {
+    expect(() => parseManifest('spec: a\nprovider: b\nmodel: c\nrole: d\nmcp: e\ntask: \n')).toThrow(/task/);
   });
 });
 

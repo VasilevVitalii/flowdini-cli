@@ -26,9 +26,9 @@ flowdini run <taskDir> \
 ## Манифест проекта (`flowdini.yaml`)
 
 `flowdini.yaml` — «рут» проекта: лежит в корне (как `package.json`) и указывает
-пути к пяти конфигам; относительные пути — от каталога манифеста. CLI ищет его
-от cwd и от `<taskDir>` вверх по дереву; без манифеста — дефолты `./fd.*.yaml`
-в cwd. Флаг CLI перебивает манифест.
+пути к конфигам + опц. `task` (корень задач) и `vaultRoot`; относительные пути —
+от каталога манифеста. CLI ищет его от cwd и от `<taskDir>` вверх по дереву; без
+манифеста — дефолты `./fd.*.yaml` в cwd. Флаг CLI перебивает манифест.
 
 ```yaml
 spec: flowdini/fd.spec.yaml            # обязателен
@@ -36,12 +36,15 @@ provider: flowdini/fd.provider.yaml    # обязателен
 model: flowdini/fd.model.yaml          # обязателен
 role: flowdini/fd.role.yaml            # обязателен
 mcp: flowdini/fd.mcp.yaml              # обязателен
+task: tasks                            # опц. — корень задач (имя задачи в `run` резолвится сюда)
 vaultRoot: flowdini/knowledge          # опц. — корень vault (дефолт taskDir)
 ```
 
 Имя соединения БД (`connection`) в манифесте НЕ задаётся — оно в `fd.mcp.yaml`;
 любой иной ключ манифеста — ошибка на старте (fail-closed). При наличии
-манифеста запуск без флагов: `flowdini run <taskDir>`.
+манифеста запуск без флагов: `flowdini run <taskDir>`; если `<taskDir>` не
+является путём и в манифесте задан `task`, значение трактуется как имя задачи
+внутри `<корень>/<task>` (полный путь тоже работает).
 
 Флаги:
 

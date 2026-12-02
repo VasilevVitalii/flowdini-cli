@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // CLI автономного рантайма flowdini: `flowdini run <taskDir> [flags]`.
+import { existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { readSpec, validateSpec } from 'flowdini-engine';
 import { loadProviderConfig, loadModelConfig, loadRoleConfig, loadMcpConfig, loadManifest, findManifest, validateModelConfig, validateMcpConfig } from './config.js';
@@ -11,11 +12,13 @@ function usage(): string {
   return `flowdini — автономный рантайм (без Hermes/Codex)
 
 Использование:
-  flowdini run <taskDir> [flags]
+  flowdini run <taskDir|имя задачи> [flags]
 
 Пути к конфигам берутся из манифеста flowdini.yaml (ищется от cwd/taskDir
 вверх по дереву; относительные пути — от каталога манифеста). Флаг CLI
-перебивает манифест; без манифеста — дефолты ./fd.*.yaml.
+перебивает манифест; без манифеста — дефолты ./fd.*.yaml. <taskDir> — путь
+к задаче; если такого пути нет и в манифесте задан task (корень задач),
+значение трактуется как имя задачи внутри него.
 
 Flags:
   --spec <path>          SPEC-файл (fd.spec.yaml); по умолчанию из манифеста, иначе ./fd.spec.yaml
@@ -58,7 +61,7 @@ async function main(): Promise<void> {
     process.stderr.write(usage());
     process.exit(2);
   }
-  const taskDir = argv[1];
+  let taskDir = argv[1];
   const f = flags(argv.slice(2));
 
   // Манифест flowdini.yaml — «рут» проекта: ищем от cwd вверх, затем от taskDir
@@ -67,6 +70,13 @@ async function main(): Promise<void> {
   const manifestPath = findManifest(process.cwd()) ?? findManifest(resolve(taskDir));
   const manifest = manifestPath !== null ? loadManifest(manifestPath) : undefined;
   const manifestBase = manifestPath !== null ? dirname(manifestPath) : process.cwd();
+
+  // Задача: полный путь (абсолютный или от cwd) работает как раньше; иначе `<taskDir>`
+  // — имя задачи, резолвится внутри корня задач из манифеста (`task`).
+  if (manifest?.task !== undefined) {
+    const direct = resolve(taskDir);
+    if (!existsSync(direct)) taskDir = resolve(manifestBase, manifest.task, taskDir);
+  }
 
   const specPath = f['--spec'] ?? (manifest ? resolve(manifestBase, manifest.spec) : 'fd.spec.yaml');
   const providerPath = f['--provider'] ?? (manifest ? resolve(manifestBase, manifest.provider) : 'fd.provider.yaml');
