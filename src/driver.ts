@@ -13,7 +13,6 @@ import {
   level1List,
   isCrashed,
   roleCovers,
-  resolveRole,
   extractDbObjects,
   validateDbObject,
   collectSnapshot,
@@ -22,16 +21,18 @@ import {
   acceptOf,
   nowStamp,
 } from 'flowdini-engine';
-import type { TFdSpecConfig, TFdDbLookup, TFdGetDefinition, TFdRoleSpec, TFdDbObject } from 'flowdini-engine';
-import type { TFdProvidersConfig } from './config.js';
-import { resolveProvider } from './config.js';
+import type { TFdSpecConfig, TFdBudgetSpec, TFdDbLookup, TFdGetDefinition, TFdDbObject } from 'flowdini-engine';
+import type { TFdProviderRegistry, TFdModelRegistry, TFdRoleRegistry } from './config.js';
+import { resolveModel, resolveRole, roleMcpAllow } from './config.js';
 import { runRole } from './agent.js';
 import type { TFdMcpClient, TFdMcpTool } from './mcp.js';
 
 export interface TFdRunOptions {
   taskDir: string;
   spec: TFdSpecConfig;
-  providers: TFdProvidersConfig;
+  provider: TFdProviderRegistry;
+  model: TFdModelRegistry;
+  role: TFdRoleRegistry;
   mcp?: TFdMcpClient;
   vaultRoot?: string;
   connection?: string;
@@ -196,18 +197,18 @@ export async function collectTaskObjects(taskDir: string): Promise<TFdDbObject[]
   return objects;
 }
 
-function specLines(spec: TFdRoleSpec): string {
-  const parts: string[] = [];
-  if (spec.model !== undefined) parts.push(`model: ${spec.model}`);
-  if (spec.tools !== undefined && spec.tools.length > 0) parts.push(`tools: ${spec.tools.join(', ')}`);
-  if (spec.rights !== undefined) parts.push(`rights: ${JSON.stringify(spec.rights)}`);
-  if (spec.budget !== undefined) parts.push(`budget: ${JSON.stringify(spec.budget)}`);
-  return parts.length > 0 ? parts.join('\n') : '(оси не заданы)';
+function osesLines(model: string, tools: string[], budget: TFdBudgetSpec | undefined): string {
+  const parts: string[] = [`model: ${model}`];
+  if (tools.length > 0) parts.push(`tools: ${tools.join(', ')}`);
+  if (budget !== undefined) parts.push(`budget: ${JSON.stringify(budget)}`);
+  return parts.join('\n');
 }
 
 async function buildSystemPrompt(
   role: string,
-  spec: TFdRoleSpec,
+  model: string,
+  tools: string[],
+  budget: TFdBudgetSpec | undefined,
   context: string[],
   vault: string[],
   vaultRoot: string,
@@ -219,8 +220,8 @@ async function buildSystemPrompt(
   lines.push('');
   lines.push(`Твоя задача — написать РОВНО ОДИН следующий раздел журнала (markdown) в ответ на открытую дугу. Ничего кроме этого раздела: без пояснений, без «вот мой ответ».`);
   lines.push('');
-  lines.push('Твои оси (SPEC):');
-  lines.push(specLines(spec));
+  lines.push('Твои оси:');
+  lines.push(osesLines(model, tools, budget));
   lines.push('');
   // SPEC-биндинги (доверенный конфиг владельца) — читаем как есть.
   // R7: обязательный минимум контекста роли — fail-closed. Отсутствующий/нечитаемый
@@ -265,19 +266,16 @@ async function buildSystemPrompt(
     lines.push('6. ОБЯЗАТЕЛЬНО: первым вложенным заголовком этого раздела должен быть `## Q N` (с номером, как у прочих вложенных заголовков) к HUMAN.CODER — вопрос, продолжать ли итерацию. Это гейт.');
   }
   lines.push('');
-  const rights = spec.rights as Record<string, unknown> | undefined;
   if (connection !== null) {
     lines.push(`Подключение к БД — «${connection}»: передавай его в аргумент \`connection\` каждого инструмента БД (execute_sql / get_definition / …).`);
   }
-  if (rights !== undefined) {
-    const db = rights.db;
-    if (db === 'read') {
-      lines.push('Доступ к БД — только чтение (get_definition / describe_*). Не изменяй объекты БД.');
-    } else if (Array.isArray(db)) {
-      lines.push(`Тебе можно править только эти виды объектов БД: ${db.join(', ')}. DDL таблиц — не трогать.`);
-    } else if (typeof db === 'string') {
-      lines.push(`Тебе можно править только объекты БД вида «${db}». DDL таблиц — не трогать.`);
-    }
+  // Права роли — производные от allowlist инструментов (fd.mcp.yaml), а не отдельного
+  // конфига: execute_sql теперь без ограничений, поэтому граница «что роли можно»
+  // держится этой инструкцией, а не техническим фильтром.
+  if (tools.includes('execute_sql')) {
+    lines.push('Тебе можно править только процедуры, функции и представления (PROC/FUNC/VIEW). DDL таблиц и изменения данных — не трогать.');
+  } else {
+    lines.push('Доступ к БД — только чтение (get_definition / describe_table / list_*). Не изменяй объекты БД.');
   }
   return lines.join('\n');
 }
@@ -657,9 +655,8 @@ export function snapshotDefinitions(
   });
 }
 
-function roleTools(spec: TFdSpecConfig, role: string, mcp?: TFdMcpClient): TFdMcpTool[] | undefined {
-  const names = resolveRole(spec, role).tools;
-  if (names === undefined || names.length === 0) return undefined;
+function roleTools(names: string[], role: string, mcp?: TFdMcpClient): TFdMcpTool[] | undefined {
+  if (names.length === 0) return undefined;
   if (mcp === undefined) {
     throw new Error(`роль ${role} требует инструменты ${names.join(', ')}, но MCP-клиент не задан`);
   }
@@ -687,15 +684,15 @@ export function toolCallVerdict(
 
 /** По завершении таска (DONE) собрать заметки-кандидаты в vault (человек мержит руками). */
 async function generateKnowledgeCandidates(
-  spec: TFdSpecConfig,
-  providers: TFdProvidersConfig,
+  roleCfg: TFdRoleRegistry,
+  providerCfg: TFdProviderRegistry,
+  modelCfg: TFdModelRegistry,
   taskDir: string,
   journal: string,
 ): Promise<void> {
-  const brief = roleBrief(spec, 'AI.ANALYST', textToStructure(journal, true));
-  const model = brief.spec.model;
+  const model = resolveRole(roleCfg, 'AI.ANALYST')?.model;
   if (model === undefined) return; // роль не настроена — пропускаем
-  const provider = resolveProvider(providers, model);
+  const provider = resolveModel(providerCfg, modelCfg, model);
   if (provider === null) return;
   const system = [
     'Ты — AI.ANALYST в методологии flowdini.',
@@ -703,7 +700,7 @@ async function generateKnowledgeCandidates(
     'Формат: каждая заметка — заголовок `## {тема}` и 1–4 строки текста. Без вступлений. Если сохранять нечего — верни ровно `(пусто)`.',
   ].join('\n');
   const user = `Журнал таска (chat.md):\n---\n${journal}\n---`;
-  const text = await runRole({ baseUrl: provider.baseUrl, apiKey: provider.apiKey, model, system, user });
+  const text = await runRole({ baseUrl: provider.baseUrl, apiKey: provider.apiKey, model: provider.vendorModel, system, user });
   const trimmed = text.trim();
   const target = join(taskDir, 'knowledge-candidates.md');
   const tmp = `${target}.tmp`;
@@ -778,12 +775,14 @@ export async function run(opts: TFdRunOptions): Promise<TFdRunResult> {
     const stepNow = new Date();
     const now = () => stepNow;
     const brief = roleBrief(opts.spec, role, content);
-    const model = brief.spec.model;
-    if (model === undefined) {
-      result.errors.push(`роль ${role}: не задан model в SPEC`);
+    const roleEntry = resolveRole(opts.role, role);
+    if (roleEntry === undefined) {
+      result.errors.push(`роль ${role}: не задан model в fd.role.yaml`);
       break;
     }
-    const provider = resolveProvider(opts.providers, model);
+    const model = roleEntry.model;
+    const allowNames = roleMcpAllow(roleEntry);
+    const provider = resolveModel(opts.provider, opts.model, model);
     if (provider === null) {
       result.errors.push(`роль ${role}: модель ${model} не закреплена ни за одним провайдером`);
       break;
@@ -791,7 +790,7 @@ export async function run(opts: TFdRunOptions): Promise<TFdRunResult> {
     const gate = step.section === 'REVIEW' && gateDue(content, opts.spec);
     let system: string;
     try {
-      system = await buildSystemPrompt(role, brief.spec, brief.context, brief.vault, vaultRoot, gate, opts.mcp !== undefined ? connection : null);
+      system = await buildSystemPrompt(role, model, allowNames, brief.budget, brief.context, brief.vault, vaultRoot, gate, opts.mcp !== undefined ? connection : null);
     } catch (e) {
       result.errors.push(String((e as Error)?.message ?? e));
       break;
@@ -832,18 +831,18 @@ export async function run(opts: TFdRunOptions): Promise<TFdRunResult> {
     });
     let tools: TFdMcpTool[] | undefined;
     try {
-      tools = roleTools(opts.spec, role, opts.mcp);
+      tools = roleTools(allowNames, role, opts.mcp);
     } catch (e) {
       result.errors.push(String((e as Error)?.message ?? e));
       break;
     }
     const allowedTools = new Set((tools ?? []).map((t) => t.name));
     // budget.maxTurns (SPEC) — лимит tool-calling ходов на шаг роли; иначе 8 (по умолчанию).
-    const budgetTurns = brief.spec.budget?.maxTurns;
+    const budgetTurns = brief.budget?.maxTurns;
     const maxTurns = typeof budgetTurns === 'number' && Number.isInteger(budgetTurns) && budgetTurns >= 1 ? budgetTurns : undefined;
     const callTool = opts.mcp !== undefined
       ? async (n: string, a: Record<string, unknown>) => {
-          // Защита: агент может вызвать только инструменты своей роли (SPEC tools).
+          // Защита: агент может вызвать только инструменты своей роли (fd.mcp.yaml allow).
           const verdict = toolCallVerdict(n, allowedTools, opts.dryRun === true);
           if (verdict === 'forbid') {
             if (opts.dryRun) {
@@ -929,7 +928,7 @@ export async function run(opts: TFdRunOptions): Promise<TFdRunResult> {
       sectionText = await runRole({
         baseUrl: provider.baseUrl,
         apiKey: provider.apiKey,
-        model,
+        model: provider.vendorModel,
         system,
         user,
         tools,
@@ -1066,7 +1065,7 @@ export async function run(opts: TFdRunOptions): Promise<TFdRunResult> {
   if (!opts.dryRun && l1s.length > 0 && l1s[l1s.length - 1].title === 'DONE') {
     if ((await readIfExists(join(opts.taskDir, 'knowledge-candidates.md'))) === null) {
       try {
-        await generateKnowledgeCandidates(opts.spec, opts.providers, opts.taskDir, journal);
+        await generateKnowledgeCandidates(opts.role, opts.provider, opts.model, opts.taskDir, journal);
       } catch {
         // пропускаем: knowledge-candidates — не критично для результата таска
       }

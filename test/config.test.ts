@@ -1,76 +1,249 @@
-import { describe, it, expect, beforeEach } from 'vitest';
-import { parseProvidersConfig, resolveProvider } from '../src/config.js';
+import { describe, it, expect } from 'vitest';
+import {
+  parseProviderConfig,
+  parseModelConfig,
+  parseRoleConfig,
+  parseMcpConfig,
+  validateModelConfig,
+  validateMcpConfig,
+  resolveModel,
+  resolveRole,
+  roleMcpAllow,
+} from '../src/config.js';
 
-describe('parseProvidersConfig', () => {
+describe('parseProviderConfig', () => {
   it('парсит валидный конфиг', () => {
-    const cfg = parseProvidersConfig(
-      'providers:\n  deepseek:\n    baseUrl: https://api.deepseek.com/v1\n    apiKeyEnv: DEEPSEEK_API_KEY\n    models: [deepseek-v4-pro]\n',
+    const cfg = parseProviderConfig(
+      'provider:\n  deepseek:\n    baseUrl: https://api.deepseek.com/v1\n    apiKey: sk-test\n',
     );
-    expect(cfg.providers.deepseek.baseUrl).toBe('https://api.deepseek.com/v1');
-    expect(cfg.providers.deepseek.models).toEqual(['deepseek-v4-pro']);
+    expect(cfg.provider.deepseek.baseUrl).toBe('https://api.deepseek.com/v1');
+    expect(cfg.provider.deepseek.apiKey).toBe('sk-test');
   });
 
-  it('пустой текст → пустые провайдеры', () => {
-    expect(parseProvidersConfig('').providers).toEqual({});
+  it('пустой текст → пустые вендоры', () => {
+    expect(parseProviderConfig('').provider).toEqual({});
   });
 
   it('без baseUrl → ошибка', () => {
-    expect(() =>
-      parseProvidersConfig('providers:\n  x:\n    apiKeyEnv: K\n    models: [m]\n'),
-    ).toThrow(/baseUrl/);
+    expect(() => parseProviderConfig('provider:\n  x:\n    apiKey: k\n')).toThrow(/baseUrl/);
   });
 
-  it('пустой models → ошибка', () => {
-    expect(() =>
-      parseProvidersConfig('providers:\n  x:\n    baseUrl: u\n    apiKeyEnv: K\n    models: []\n'),
-    ).toThrow(/models/);
+  it('без apiKey → ошибка', () => {
+    expect(() => parseProviderConfig('provider:\n  x:\n    baseUrl: u\n')).toThrow(/apiKey/);
   });
 
   it('корень не объект → ошибка', () => {
-    expect(() => parseProvidersConfig('- a\n')).toThrow(/корень/);
+    expect(() => parseProviderConfig('- a\n')).toThrow(/корень/);
   });
 
-  it('провайдер не объект (null) → ошибка', () => {
-    expect(() => parseProvidersConfig('providers:\n  x: null\n')).toThrow(/объектом/);
+  it('вендор не объект (null) → ошибка', () => {
+    expect(() => parseProviderConfig('provider:\n  x: null\n')).toThrow(/объектом/);
   });
 
-  it('элемент models не строка → ошибка', () => {
-    expect(() =>
-      parseProvidersConfig('providers:\n  x:\n    baseUrl: u\n    apiKeyEnv: K\n    models: [1]\n'),
-    ).toThrow(/строкой/);
-  });
-
-  it('пустой элемент models → ошибка', () => {
-    expect(() =>
-      parseProvidersConfig('providers:\n  x:\n    baseUrl: u\n    apiKeyEnv: K\n    models: [""]\n'),
-    ).toThrow(/строкой/);
+  it('неизвестный ключ верхнего уровня → ошибка', () => {
+    expect(() => parseProviderConfig('provider: {}\nmodels: {}\n')).toThrow(/неизвестный ключ/);
   });
 });
 
-describe('resolveProvider', () => {
-  beforeEach(() => {
-    process.env.TEST_KEY = 'secret';
-    delete process.env.MISSING_KEY;
+describe('parseModelConfig', () => {
+  it('парсит валидный конфиг (vendorModel по умолчанию отсутствует)', () => {
+    const cfg = parseModelConfig('model:\n  deepseek-v4-pro:\n    vendor: deepseek\n');
+    expect(cfg.model['deepseek-v4-pro'].vendor).toBe('deepseek');
+    expect(cfg.model['deepseek-v4-pro'].vendorModel).toBeUndefined();
   });
 
-  it('находит провайдера по модели и обрезает трейлинг-слеш baseUrl', () => {
-    const cfg = parseProvidersConfig(
-      'providers:\n  p:\n    baseUrl: https://x/v1/\n    apiKeyEnv: TEST_KEY\n    models: [m1]\n',
+  it('парсит алиас vendorModel', () => {
+    const cfg = parseModelConfig(
+      'model:\n  claude-sonnet:\n    vendor: routerai\n    vendorModel: ~anthropic/claude-sonnet-latest\n',
     );
-    expect(resolveProvider(cfg, 'm1')).toEqual({ baseUrl: 'https://x/v1', apiKey: 'secret' });
+    expect(cfg.model['claude-sonnet'].vendorModel).toBe('~anthropic/claude-sonnet-latest');
+  });
+
+  it('пустой текст → пустые модели', () => {
+    expect(parseModelConfig('').model).toEqual({});
+  });
+
+  it('без vendor → ошибка', () => {
+    expect(() => parseModelConfig('model:\n  x:\n    vendorModel: m\n')).toThrow(/vendor/);
+  });
+
+  it('пустой vendorModel → ошибка', () => {
+    expect(() => parseModelConfig('model:\n  x:\n    vendor: v\n    vendorModel: ""\n')).toThrow(/vendorModel/);
+  });
+
+  it('корень не объект → ошибка', () => {
+    expect(() => parseModelConfig('- a\n')).toThrow(/корень/);
+  });
+
+  it('модель не объект (null) → ошибка', () => {
+    expect(() => parseModelConfig('model:\n  x: null\n')).toThrow(/объектом/);
+  });
+
+  it('неизвестный ключ верхнего уровня → ошибка', () => {
+    expect(() => parseModelConfig('model: {}\nprovider: {}\n')).toThrow(/неизвестный ключ/);
+  });
+});
+
+describe('resolveModel', () => {
+  it('резолвит модель, обрезает трейлинг-слеш, vendorModel = наше имя по умолчанию', () => {
+    const pc = parseProviderConfig('provider:\n  p:\n    baseUrl: https://x/v1/\n    apiKey: k\n');
+    const mc = parseModelConfig('model:\n  m1:\n    vendor: p\n');
+    expect(resolveModel(pc, mc, 'm1')).toEqual({ baseUrl: 'https://x/v1', apiKey: 'k', vendorModel: 'm1' });
+  });
+
+  it('подставляет vendorModel-алиас', () => {
+    const pc = parseProviderConfig('provider:\n  p:\n    baseUrl: https://x/v1\n    apiKey: k\n');
+    const mc = parseModelConfig('model:\n  claude-sonnet:\n    vendor: p\n    vendorModel: ~a/claude\n');
+    expect(resolveModel(pc, mc, 'claude-sonnet')).toEqual({
+      baseUrl: 'https://x/v1',
+      apiKey: 'k',
+      vendorModel: '~a/claude',
+    });
   });
 
   it('модель не закреплена → null', () => {
-    const cfg = parseProvidersConfig(
-      'providers:\n  p:\n    baseUrl: https://x\n    apiKeyEnv: TEST_KEY\n    models: [m1]\n',
-    );
-    expect(resolveProvider(cfg, 'm2')).toBeNull();
+    const pc = parseProviderConfig('provider:\n  p:\n    baseUrl: https://x\n    apiKey: k\n');
+    const mc = parseModelConfig('model:\n  m1:\n    vendor: p\n');
+    expect(resolveModel(pc, mc, 'm2')).toBeNull();
   });
 
-  it('переменная ключа не задана → ошибка', () => {
-    const cfg = parseProvidersConfig(
-      'providers:\n  p:\n    baseUrl: https://x\n    apiKeyEnv: MISSING_KEY\n    models: [m1]\n',
+  it('vendor не существует → ошибка', () => {
+    const pc = parseProviderConfig('provider:\n  p:\n    baseUrl: https://x\n    apiKey: k\n');
+    const mc = parseModelConfig('model:\n  m1:\n    vendor: ghost\n');
+    expect(() => resolveModel(pc, mc, 'm1')).toThrow(/ghost/);
+  });
+});
+
+describe('validateModelConfig', () => {
+  it('все vendor существуют → пусто', () => {
+    const pc = parseProviderConfig('provider:\n  p:\n    baseUrl: https://x\n    apiKey: k\n');
+    const mc = parseModelConfig('model:\n  m1:\n    vendor: p\n');
+    expect(validateModelConfig(mc, pc)).toEqual([]);
+  });
+
+  it('vendor не существует → ошибка', () => {
+    const pc = parseProviderConfig('provider: {}\n');
+    const mc = parseModelConfig('model:\n  m1:\n    vendor: ghost\n');
+    expect(validateModelConfig(mc, pc)).toEqual([
+      { name: 'm1', error: 'vendor «ghost» не найден в fd.provider.yaml' },
+    ]);
+  });
+});
+
+describe('parseRoleConfig', () => {
+  it('парсит роль → модель + права MCP', () => {
+    const cfg = parseRoleConfig(
+      'role:\n  AI.CODER:\n    model: deepseek-v4-pro\n    mcp:\n      database:\n        allow: [execute_sql, get_definition]\n',
     );
-    expect(() => resolveProvider(cfg, 'm1')).toThrow(/MISSING_KEY/);
+    expect(cfg.role['AI.CODER'].model).toBe('deepseek-v4-pro');
+    expect(cfg.role['AI.CODER'].mcp?.database.allow).toEqual(['execute_sql', 'get_definition']);
+  });
+
+  it('роль без mcp → mcp undefined', () => {
+    const cfg = parseRoleConfig('role:\n  AI.WRITER:\n    model: deepseek-v4-pro\n');
+    expect(cfg.role['AI.WRITER'].mcp).toBeUndefined();
+  });
+
+  it('пустой текст → пустые роли', () => {
+    expect(parseRoleConfig('').role).toEqual({});
+  });
+
+  it('без model → ошибка', () => {
+    expect(() => parseRoleConfig('role:\n  AI.CODER: {}\n')).toThrow(/model/);
+  });
+
+  it('неизвестный ключ верхнего уровня → ошибка', () => {
+    expect(() => parseRoleConfig('role: {}\nmodel: {}\n')).toThrow(/неизвестный ключ/);
+  });
+
+  it('allow не массив строк → ошибка', () => {
+    expect(() =>
+      parseRoleConfig('role:\n  AI.CODER:\n    model: m\n    mcp:\n      database:\n        allow: [1]\n'),
+    ).toThrow(/массивом строк/);
+  });
+});
+
+describe('resolveRole', () => {
+  const cfg = parseRoleConfig(
+    'role:\n  AI.CODER:\n    model: base\n    mcp:\n      database:\n        allow: [execute_sql]\n' +
+      '  AI.CODER.JUNIOR:\n    model: junior\n' +
+      '  AI.CODER.SENIOR:\n    model: senior\n    mcp:\n      database:\n        allow: [get_definition]\n',
+  );
+
+  it('INSTANCE без своей записи наследует model/mcp от FUNC', () => {
+    const r = resolveRole(cfg, 'AI.CODER.APPRENTICE')!;
+    expect(r.model).toBe('base');
+    expect(r.mcp?.database.allow).toEqual(['execute_sql']);
+  });
+
+  it('INSTANCE со своей записью: model свой, mcp (отсутствует) от FUNC', () => {
+    const r = resolveRole(cfg, 'AI.CODER.JUNIOR')!;
+    expect(r.model).toBe('junior');
+    expect(r.mcp?.database.allow).toEqual(['execute_sql']);
+  });
+
+  it('mcp у INSTANCE задан — заменяет FUNC целиком (allow не объединяется)', () => {
+    const r = resolveRole(cfg, 'AI.CODER.SENIOR')!;
+    expect(r.model).toBe('senior');
+    expect(r.mcp?.database.allow).toEqual(['get_definition']);
+  });
+
+  it('нет ни INSTANCE, ни FUNC → undefined', () => {
+    expect(resolveRole(cfg, 'AI.UNKNOWN')).toBeUndefined();
+  });
+});
+
+describe('roleMcpAllow', () => {
+  it('объединяет allow по всем серверам', () => {
+    const r = parseRoleConfig(
+      'role:\n  AI.CODER:\n    model: m\n    mcp:\n      database:\n        allow: [a, b]\n      files:\n        allow: [b, c]\n',
+    ).role['AI.CODER'];
+    expect(roleMcpAllow(r)).toEqual(['a', 'b', 'c']);
+  });
+
+  it('без mcp → пустой список', () => {
+    const r = parseRoleConfig('role:\n  AI.WRITER:\n    model: m\n').role['AI.WRITER'];
+    expect(roleMcpAllow(r)).toEqual([]);
+  });
+});
+
+describe('parseMcpConfig', () => {
+  it('парсит каталог серверов (алиас → connection)', () => {
+    const cfg = parseMcpConfig('mcp:\n  database:\n    connection: ../.connect.json\n');
+    expect(cfg.mcp.database.connection).toBe('../.connect.json');
+  });
+
+  it('сервер без connection (объявлен, но не подключён)', () => {
+    const cfg = parseMcpConfig('mcp:\n  database: {}\n');
+    expect(cfg.mcp.database.connection).toBeUndefined();
+  });
+
+  it('пустой текст → пустой каталог', () => {
+    expect(parseMcpConfig('').mcp).toEqual({});
+  });
+
+  it('неизвестный ключ сервера → ошибка', () => {
+    expect(() => parseMcpConfig('mcp:\n  database:\n    server: s\n')).toThrow(/неизвестный ключ/);
+  });
+
+  it('connection не строка → ошибка', () => {
+    expect(() => parseMcpConfig('mcp:\n  database:\n    connection: [1]\n')).toThrow(/connection/);
+  });
+});
+
+describe('validateMcpConfig', () => {
+  const mcp = parseMcpConfig('mcp:\n  database:\n    connection: ../.connect.json\n');
+
+  it('роль ссылается на объявленный сервер — ошибок нет', () => {
+    const role = parseRoleConfig('role:\n  AI.CODER:\n    model: m\n    mcp:\n      database:\n        allow: [execute_sql]\n');
+    expect(validateMcpConfig(mcp, role)).toEqual([]);
+  });
+
+  it('роль ссылается на необъявленный сервер — висячая ссылка (fail-closed)', () => {
+    const role = parseRoleConfig('role:\n  AI.CODER:\n    model: m\n    mcp:\n      files:\n        allow: [read]\n');
+    const errs = validateMcpConfig(mcp, role);
+    expect(errs).toHaveLength(1);
+    expect(errs[0].name).toBe('AI.CODER');
+    expect(errs[0].error).toMatch(/files/);
   });
 });

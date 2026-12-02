@@ -15,8 +15,10 @@ npm run build
 
 flowdini run <taskDir> \
   --spec fd.spec.yaml \
-  --providers fd.providers.yaml \
-  --vvdb ~/work/vv-db-mcp \
+  --provider fd.provider.yaml \
+  --model fd.model.yaml \
+  --role fd.role.yaml \
+  --mcp fd.mcp.yaml \
   --connection mssql \
   --max-steps 8 \
   --dry-run
@@ -24,40 +26,93 @@ flowdini run <taskDir> \
 
 Флаги:
 
-- `--spec <path>` — SPEC-конфиг; по умолчанию `fd.spec.yaml` в cwd.
-- `--providers <path>` — конфиг провайдеров; по умолчанию `fd.providers.yaml` в cwd.
-- `--vvdb <dir>` — каталог `vv-db-mcp` (если задан — подключается MCP к БД, резолвится в абсолютный путь).
-- `--vvdb-config <path>` — конфиг подключения vv-db-mcp; по умолчанию `<vvdb>/.connect.json`.
+- `--spec <path>` — SPEC-конфиг (оси цикла + `budget`/`context` по ролям); по умолчанию `fd.spec.yaml` в cwd.
+- `--provider <path>` — вендоры LLM (реквизиты доступа); по умолчанию `fd.provider.yaml` в cwd.
+- `--model <path>` — каталог моделей (наше имя → вендор); по умолчанию `fd.model.yaml` в cwd.
+- `--role <path>` — роли → модели + права MCP (`mcp.<алиас>.allow`); по умолчанию `fd.role.yaml` в cwd.
+- `--mcp <path>` — каталог встроенных MCP-серверов (`mcp.<алиас>.connection`); по умолчанию `fd.mcp.yaml` в cwd.
 - `--connection <name>` — имя коннекта БД для vv-db-mcp; по умолчанию `mssql`.
 - `--vault-root <path>` — корень vault для `context`/`fd-vault`; по умолчанию `<taskDir>`.
 - `--max-steps <n>` — лимит шагов за запуск (целое ≥ 1); по умолчанию 20. Проверяется до подъёма MCP.
 - `--dry-run` — не писать в журнал; печатать раздел в stdout. Пропускается только
   `execute_sql` (БД не меняется), остальные MCP-инструменты вызываются реально.
 
-Ключи провайдеров не лежат в конфигах — только имя переменной окружения
-(`apiKeyEnv`); сами ключи экспортируются в окружение.
+Ключи провайдеров лежат прямо в `fd.provider.yaml` (`apiKey`). Файл с ключами
+в git не коммитить.
 
 ## Конфиги
 
 `fd.spec.yaml` — SPEC-конфиг (см. канон `flowdini-engine/README.md`):
-роли, `reviewLimit`, матрица инструментов (`roles[].tools`), `roles[].model`.
+оси цикла (`reviewLimit`/`fixMode`/`fixReference`) и лимиты/контекст по ролям
+(`budget`, `context`). Модель роли и инструменты — в отдельных файлах ниже.
 
-`fd.providers.yaml` — маппинг `модель → провайдер`:
+`fd.role.yaml` — роли → модель (наше имя из `fd.model.yaml`) + права на инструменты
+встроенных MCP-серверов (`mcp.<алиас>.allow`). `INSTANCE` наследует `FUNC`
+(`AI.CODER.JUNIOR` без своей записи берёт `model`/`mcp` от `AI.CODER`); массив
+`allow` при наследовании заменяется целиком:
 
 ```yaml
-providers:
-  deepseek:
-    baseUrl: https://api.deepseek.com/v1
-    apiKeyEnv: DEEPSEEK_API_KEY
-    models: [deepseek-v4-pro]
-  routerai:
-    baseUrl: https://routerai.ru/v1
-    apiKeyEnv: ROUTERAI_API_KEY
-    models: [claude-sonnet-4, gpt-4o]
+role:
+  AI.ANALYST:
+    model: deepseek-v4-pro
+    mcp:
+      database:
+        allow: [get_definition, describe_table, list_tables, list_views, list_routines]
+  AI.CODER:
+    model: deepseek-v4-pro
+    mcp:
+      database:
+        allow: [execute_sql, get_definition, describe_table, list_tables, list_views, list_routines]
+  AI.CODER.JUNIOR:
+    model: deepseek-v4-pro
+  AI.REVIEWER:
+    model: deepseek-v4-pro
+    mcp:
+      database:
+        allow: [get_definition, describe_table, list_tables, list_views, list_routines]
 ```
 
-Модель роли (`roles[].model`) ищется в списках `models` провайдеров; если модель
-не закреплена — прогон останавливается с ошибкой.
+`fd.mcp.yaml` — каталог встроенных MCP-серверов: алиас (фиксированное встроенное
+имя, сейчас один — `database` = `vv-db-mcp`) → `connection` (путь к конфигу
+сервера `.connect.json`: абсолютный или относительный к каталогу этого файла).
+Файл коммитится; креды живут в gitignore-енном `.connect.json`, поэтому
+machine-specific путей в коммите нет:
+
+```yaml
+mcp:
+  database:
+    connection: ../.connect.json
+```
+
+`fd.provider.yaml` — вендоры (реквизиты доступа):
+
+```yaml
+provider:
+  deepseek:
+    baseUrl: https://api.deepseek.com/v1
+    apiKey: sk-...
+  routerai:
+    baseUrl: https://routerai.ru/api/v1
+    apiKey: ...
+```
+
+`fd.model.yaml` — каталог моделей (наше имя → вендор + имя у вендора):
+
+```yaml
+model:
+  deepseek-v4-pro:
+    vendor: deepseek
+  claude-sonnet:
+    vendor: routerai
+    vendorModel: ~anthropic/claude-sonnet-latest
+```
+
+Модель роли — наше имя из `fd.model.yaml` (см. `fd.role.yaml`); `vendorModel`
+(если задан) — имя, под которым модель известна вендору. Модель без
+существующего вендора — ошибка при загрузке; незакреплённая модель — стоп
+прогона. Права роли на инструменты MCP задаёт `fd.role.yaml: mcp.<алиас>.allow`
+(наследование `INSTANCE`→`FUNC`); `execute_sql` без ограничений, поэтому граница
+«что роли можно менять» держится промптом роли, а не техническим фильтром.
 
 ## Цикл исполнения
 
@@ -96,16 +151,21 @@ providers:
 
 ## Инструменты БД (MCP)
 
-`--vvdb <dir>` поднимает `vv-db-mcp` как stdio-подпроцесс. Роли получают
-инструменты по `roles[].tools` SPEC (через `resolveRole`). Кодер — `execute_sql` /
-`get_definition`, аналитик/ревьюер — read-only (`get_definition` / `describe_*`).
+`vv-db-mcp` — встроенный npm-пакет (зависимость `flowdini-cli`), поднимается как
+stdio-подпроцесс из `node_modules`. Алиас `database` в `fd.mcp.yaml` резолвится
+встроенным реестром `BUILTIN_MCP`; `connection` — путь к конфигу сервера
+`.connect.json` (абсолютный или относительный к каталогу `fd.mcp.yaml`).
+Роли получают инструменты по `fd.role.yaml: mcp.database.allow`; роль, ссылающаяся
+на сервер, которого нет в `fd.mcp.yaml`, падает на старте (fail-closed). Кодер —
+`execute_sql` / `get_definition`, аналитик/ревьюер — read-only
+(`get_definition` / `describe_*`).
 
 Лог вызовов MCP не ведём (решение владельца, 2026-11-22): аудит — журнал таска
 + снапшоты.
 
 ## Модули
 
-- `config.ts` — конфиг провайдеров + `model → провайдер`.
+- `config.ts` — конфиги: вендоры, каталог моделей, роли→модель+права, MCP (каталог серверов).
 - `llm.ts` — OpenAI-совместимый клиент (`chat/completions`, fetch).
 - `agent.ts` — tool-calling цикл роли.
 - `mcp.ts` — MCP-клиент к `vv-db-mcp` (stdio).
