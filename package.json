@@ -42,7 +42,7 @@
     "@modelcontextprotocol/sdk": "^1.32.2",
     "flowdini-engine": "^0.2.9",
     "flowdini-spec": "^0.6.0",
-    "vv-db-mcp": "^2.1.0",
+    "vv-db-mcp": "^2.1.1",
     "yaml": "^2.9.1"
   },
   "devDependencies": {
