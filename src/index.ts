@@ -7,6 +7,9 @@ export {
   parseMcpConfig,
   loadRoleConfig,
   loadMcpConfig,
+  parseManifest,
+  loadManifest,
+  findManifest,
   validateModelConfig,
   validateMcpConfig,
   resolveModel,
@@ -23,6 +26,7 @@ export type {
   TFdRoleRegistry,
   TFdMcpServer,
   TFdMcpConfig,
+  TFdManifest,
   TFdResolvedModel,
 } from './config.js';
 export { chat } from './llm.js';

@@ -1,6 +1,7 @@
 // Конфиг LLM: вендоры (fd.provider.yaml) + каталог моделей (fd.model.yaml).
 // Результат разбора — карта «наше имя модели → реквизиты вендора + имя у вендора».
-import { readFileSync } from 'node:fs';
+import { readFileSync, existsSync, statSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 
 /** Один вендор: реквизиты доступа. */
@@ -289,4 +290,82 @@ export function loadRoleConfig(path: string): TFdRoleRegistry {
 
 export function loadMcpConfig(path: string): TFdMcpConfig {
   return parseMcpConfig(readFileSync(path, 'utf8'));
+}
+
+// ---------------------------------------------------------------------------
+// Манифест flowdini.yaml — «рут» проекта (лежит в корне, как package.json).
+// Содержит пути к пяти конфигам + опц. vaultRoot/maxSteps. Имя соединения БД
+// (`connection`) здесь НЕ живёт — оно в fd.mcp.yaml; любой иной ключ — fail-closed.
+// ---------------------------------------------------------------------------
+
+/** Манифест проекта: пути к конфигам, относительные к каталогу самого манифеста. */
+export interface TFdManifest {
+  spec: string;
+  provider: string;
+  model: string;
+  role: string;
+  mcp: string;
+  vaultRoot?: string;
+  maxSteps?: number;
+}
+
+const MANIFEST_KEYS = new Set(['spec', 'provider', 'model', 'role', 'mcp', 'vaultRoot', 'maxSteps']);
+const MANIFEST_REQUIRED = ['spec', 'provider', 'model', 'role', 'mcp'] as const;
+
+export function parseManifest(text: string): TFdManifest {
+  const raw = parseYaml(text) as unknown;
+  if (raw === null || raw === undefined) {
+    throw new Error('manifest: пустой файл — обязательны spec/provider/model/role/mcp');
+  }
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('manifest: корень должен быть объектом (mapping)');
+  }
+  const obj = raw as Record<string, unknown>;
+  for (const k of Object.keys(obj)) {
+    if (!MANIFEST_KEYS.has(k)) throw new Error(`manifest: неизвестный ключ «${k}»`);
+  }
+  for (const key of MANIFEST_REQUIRED) {
+    if (typeof obj[key] !== 'string' || obj[key] === '') {
+      throw new Error(`manifest.${key}: обязателен (непустой путь)`);
+    }
+  }
+  let vaultRoot: string | undefined;
+  if (obj.vaultRoot !== undefined) {
+    if (typeof obj.vaultRoot !== 'string' || obj.vaultRoot === '') {
+      throw new Error('manifest.vaultRoot: должен быть непустой строкой');
+    }
+    vaultRoot = obj.vaultRoot;
+  }
+  let maxSteps: number | undefined;
+  if (obj.maxSteps !== undefined) {
+    if (typeof obj.maxSteps !== 'number' || !Number.isInteger(obj.maxSteps) || obj.maxSteps < 1) {
+      throw new Error('manifest.maxSteps: должно быть целым >= 1');
+    }
+    maxSteps = obj.maxSteps;
+  }
+  return {
+    spec: obj.spec as string,
+    provider: obj.provider as string,
+    model: obj.model as string,
+    role: obj.role as string,
+    mcp: obj.mcp as string,
+    vaultRoot,
+    maxSteps,
+  };
+}
+
+export function loadManifest(path: string): TFdManifest {
+  return parseManifest(readFileSync(path, 'utf8'));
+}
+
+/** Поиск flowdini.yaml вверх от startDir (включительно) до корня файловой системы. */
+export function findManifest(startDir: string): string | null {
+  let dir = resolve(startDir);
+  for (;;) {
+    const candidate = join(dir, 'flowdini.yaml');
+    if (existsSync(candidate) && statSync(candidate).isFile()) return candidate;
+    const parent = dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
 }

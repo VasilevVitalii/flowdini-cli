@@ -2,7 +2,7 @@
 // CLI автономного рантайма flowdini: `flowdini run <taskDir> [flags]`.
 import { dirname, resolve } from 'node:path';
 import { readSpec, validateSpec } from 'flowdini-engine';
-import { loadProviderConfig, loadModelConfig, loadRoleConfig, loadMcpConfig, validateModelConfig, validateMcpConfig } from './config.js';
+import { loadProviderConfig, loadModelConfig, loadRoleConfig, loadMcpConfig, loadManifest, findManifest, validateModelConfig, validateMcpConfig } from './config.js';
 import { BUILTIN_MCP } from './mcp.js';
 import type { TFdMcpClient } from './mcp.js';
 import { run } from './driver.js';
@@ -13,14 +13,18 @@ function usage(): string {
 Использование:
   flowdini run <taskDir> [flags]
 
+Пути к конфигам берутся из манифеста flowdini.yaml (ищется от cwd/taskDir
+вверх по дереву; относительные пути — от каталога манифеста). Флаг CLI
+перебивает манифест; без манифеста — дефолты ./fd.*.yaml.
+
 Flags:
-  --spec <path>          SPEC-файл (fd.spec.yaml); по умолчанию ./fd.spec.yaml
-  --provider <path>      вендоры LLM (fd.provider.yaml); по умолчанию ./fd.provider.yaml
-  --model <path>         каталог моделей (fd.model.yaml); по умолчанию ./fd.model.yaml
-  --role <path>          роли → модели + права MCP (fd.role.yaml); по умолчанию ./fd.role.yaml
-  --mcp <path>           каталог встроенных MCP-серверов (fd.mcp.yaml); по умолчанию ./fd.mcp.yaml
-  --vault-root <path>    корень vault для context/fd-vault; по умолчанию taskDir
-  --max-steps <n>        лимит шагов за запуск; по умолчанию 20
+  --spec <path>          SPEC-файл (fd.spec.yaml); по умолчанию из манифеста, иначе ./fd.spec.yaml
+  --provider <path>      вендоры LLM (fd.provider.yaml); по умолчанию из манифеста, иначе ./fd.provider.yaml
+  --model <path>         каталог моделей (fd.model.yaml); по умолчанию из манифеста, иначе ./fd.model.yaml
+  --role <path>          роли → модели + права MCP (fd.role.yaml); по умолчанию из манифеста, иначе ./fd.role.yaml
+  --mcp <path>           каталог встроенных MCP-серверов (fd.mcp.yaml); по умолчанию из манифеста, иначе ./fd.mcp.yaml
+  --vault-root <path>    корень vault для context/fd-vault; по умолчанию из манифеста, иначе taskDir
+  --max-steps <n>        лимит шагов за запуск; по умолчанию из манифеста, иначе 20
   --dry-run              не писать в журнал (печатать раздел в stdout)
 `;
 }
@@ -57,11 +61,19 @@ async function main(): Promise<void> {
   const taskDir = argv[1];
   const f = flags(argv.slice(2));
 
-  const specPath = f['--spec'] ?? 'fd.spec.yaml';
-  const providerPath = f['--provider'] ?? 'fd.provider.yaml';
-  const modelPath = f['--model'] ?? 'fd.model.yaml';
-  const rolePath = f['--role'] ?? 'fd.role.yaml';
-  const mcpPath = f['--mcp'] ?? 'fd.mcp.yaml';
+  // Манифест flowdini.yaml — «рут» проекта: ищем от cwd вверх, затем от taskDir
+  // вверх (задача может лежать в подкаталоге проекта). Пути конфигов в манифесте
+  // — относительные к каталогу манифеста; флаг CLI перебивает манифест.
+  const manifestPath = findManifest(process.cwd()) ?? findManifest(resolve(taskDir));
+  const manifest = manifestPath !== null ? loadManifest(manifestPath) : undefined;
+  const manifestBase = manifestPath !== null ? dirname(manifestPath) : process.cwd();
+
+  const specPath = f['--spec'] ?? (manifest ? resolve(manifestBase, manifest.spec) : 'fd.spec.yaml');
+  const providerPath = f['--provider'] ?? (manifest ? resolve(manifestBase, manifest.provider) : 'fd.provider.yaml');
+  const modelPath = f['--model'] ?? (manifest ? resolve(manifestBase, manifest.model) : 'fd.model.yaml');
+  const rolePath = f['--role'] ?? (manifest ? resolve(manifestBase, manifest.role) : 'fd.role.yaml');
+  const mcpPath = f['--mcp'] ?? (manifest ? resolve(manifestBase, manifest.mcp) : 'fd.mcp.yaml');
+  const vaultRoot = f['--vault-root'] ?? (manifest?.vaultRoot !== undefined ? resolve(manifestBase, manifest.vaultRoot) : undefined);
 
   const spec = await readSpec(specPath);
   const specErrors = validateSpec(spec);
@@ -96,6 +108,8 @@ async function main(): Promise<void> {
       process.exit(2);
     }
     maxSteps = n;
+  } else if (manifest?.maxSteps !== undefined) {
+    maxSteps = manifest.maxSteps;
   }
 
   // Встроенные MCP-серверы из каталога fd.mcp.yaml: алиас обязан быть встроенным
@@ -125,7 +139,7 @@ async function main(): Promise<void> {
       model,
       role,
       mcp,
-      vaultRoot: f['--vault-root'],
+      vaultRoot,
       connection,
       maxSteps,
       dryRun,

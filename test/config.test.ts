@@ -1,9 +1,14 @@
 import { describe, it, expect } from 'vitest';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   parseProviderConfig,
   parseModelConfig,
   parseRoleConfig,
   parseMcpConfig,
+  parseManifest,
+  findManifest,
   validateModelConfig,
   validateMcpConfig,
   resolveModel,
@@ -251,5 +256,73 @@ describe('validateMcpConfig', () => {
     expect(errs).toHaveLength(1);
     expect(errs[0].name).toBe('AI.CODER');
     expect(errs[0].error).toMatch(/files/);
+  });
+});
+
+describe('parseManifest', () => {
+  it('парсит полный манифест', () => {
+    const m = parseManifest(
+      'spec: flowdini/fd.spec.yaml\nprovider: flowdini/fd.provider.yaml\nmodel: flowdini/fd.model.yaml\nrole: flowdini/fd.role.yaml\nmcp: flowdini/fd.mcp.yaml\nvaultRoot: flowdini/knowledge\nmaxSteps: 20\n',
+    );
+    expect(m.spec).toBe('flowdini/fd.spec.yaml');
+    expect(m.provider).toBe('flowdini/fd.provider.yaml');
+    expect(m.model).toBe('flowdini/fd.model.yaml');
+    expect(m.role).toBe('flowdini/fd.role.yaml');
+    expect(m.mcp).toBe('flowdini/fd.mcp.yaml');
+    expect(m.vaultRoot).toBe('flowdini/knowledge');
+    expect(m.maxSteps).toBe(20);
+  });
+
+  it('минимальный манифест (без опций)', () => {
+    const m = parseManifest('spec: a\nprovider: b\nmodel: c\nrole: d\nmcp: e\n');
+    expect(m.vaultRoot).toBeUndefined();
+    expect(m.maxSteps).toBeUndefined();
+  });
+
+  it('пустой текст → ошибка', () => {
+    expect(() => parseManifest('')).toThrow(/manifest/);
+  });
+
+  it('неизвестный ключ (connection) → ошибка', () => {
+    expect(() =>
+      parseManifest('spec: a\nprovider: b\nmodel: c\nrole: d\nmcp: e\nconnection: aw\n'),
+    ).toThrow(/неизвестный ключ «connection»/);
+  });
+
+  it('обязательный путь отсутствует → ошибка', () => {
+    expect(() => parseManifest('spec: a\nprovider: b\nmodel: c\nrole: d\n')).toThrow(/mcp/);
+  });
+
+  it('maxSteps не целое → ошибка', () => {
+    expect(() => parseManifest('spec: a\nprovider: b\nmodel: c\nrole: d\nmcp: e\nmaxSteps: 1.5\n')).toThrow(/maxSteps/);
+  });
+
+  it('maxSteps < 1 → ошибка', () => {
+    expect(() => parseManifest('spec: a\nprovider: b\nmodel: c\nrole: d\nmcp: e\nmaxSteps: 0\n')).toThrow(/maxSteps/);
+  });
+});
+
+describe('findManifest', () => {
+  it('находит flowdini.yaml вверх от подкаталога', () => {
+    const root = mkdtempSync(join(tmpdir(), 'fd-manifest-'));
+    try {
+      const sub = join(root, 'a', 'b');
+      mkdirSync(sub, { recursive: true });
+      writeFileSync(join(root, 'flowdini.yaml'), 'spec: s\nprovider: p\nmodel: m\nrole: r\nmcp: mcp\n');
+      expect(findManifest(sub)).toBe(join(root, 'flowdini.yaml'));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('нет манифеста → null', () => {
+    const root = mkdtempSync(join(tmpdir(), 'fd-nomanifest-'));
+    try {
+      const sub = join(root, 'x', 'y');
+      mkdirSync(sub, { recursive: true });
+      expect(findManifest(sub)).toBeNull();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

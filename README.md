@@ -23,15 +23,36 @@ flowdini run <taskDir> \
   --dry-run
 ```
 
+## Манифест проекта (`flowdini.yaml`)
+
+`flowdini.yaml` — «рут» проекта: лежит в корне (как `package.json`) и указывает
+пути к пяти конфигам; относительные пути — от каталога манифеста. CLI ищет его
+от cwd и от `<taskDir>` вверх по дереву; без манифеста — дефолты `./fd.*.yaml`
+в cwd. Флаг CLI перебивает манифест.
+
+```yaml
+spec: flowdini/fd.spec.yaml            # обязателен
+provider: flowdini/fd.provider.yaml    # обязателен
+model: flowdini/fd.model.yaml          # обязателен
+role: flowdini/fd.role.yaml            # обязателен
+mcp: flowdini/fd.mcp.yaml              # обязателен
+vaultRoot: flowdini/knowledge          # опц. — корень vault (дефолт taskDir)
+maxSteps: 20                           # опц. — лимит шагов (--max-steps перебивает)
+```
+
+Имя соединения БД (`connection`) в манифесте НЕ задаётся — оно в `fd.mcp.yaml`;
+любой иной ключ манифеста — ошибка на старте (fail-closed). При наличии
+манифеста запуск без флагов: `flowdini run <taskDir>`.
+
 Флаги:
 
-- `--spec <path>` — SPEC-конфиг (оси цикла + `budget`/`context` по ролям); по умолчанию `fd.spec.yaml` в cwd.
-- `--provider <path>` — вендоры LLM (реквизиты доступа); по умолчанию `fd.provider.yaml` в cwd.
-- `--model <path>` — каталог моделей (наше имя → вендор); по умолчанию `fd.model.yaml` в cwd.
-- `--role <path>` — роли → модели + права MCP (`mcp.<алиас>.allow`); по умолчанию `fd.role.yaml` в cwd.
-- `--mcp <path>` — каталог встроенных MCP-серверов (`mcp.<алиас>.config` + `connection`); по умолчанию `fd.mcp.yaml` в cwd.
-- `--vault-root <path>` — корень vault для `context`/`fd-vault`; по умолчанию `<taskDir>`.
-- `--max-steps <n>` — лимит шагов за запуск (целое ≥ 1); по умолчанию 20. Проверяется до подъёма MCP.
+- `--spec <path>` — SPEC-конфиг (оси цикла + `budget`/`context` по ролям); по умолчанию из манифеста, иначе `fd.spec.yaml` в cwd.
+- `--provider <path>` — вендоры LLM (реквизиты доступа); по умолчанию из манифеста, иначе `fd.provider.yaml` в cwd.
+- `--model <path>` — каталог моделей (наше имя → вендор); по умолчанию из манифеста, иначе `fd.model.yaml` в cwd.
+- `--role <path>` — роли → модели + права MCP (`mcp.<алиас>.allow`); по умолчанию из манифеста, иначе `fd.role.yaml` в cwd.
+- `--mcp <path>` — каталог встроенных MCP-серверов (`mcp.<алиас>.config` + `connection`); по умолчанию из манифеста, иначе `fd.mcp.yaml` в cwd.
+- `--vault-root <path>` — корень vault для `context`/`fd-vault`; по умолчанию из манифеста (`vaultRoot`), иначе `<taskDir>`.
+- `--max-steps <n>` — лимит шагов за запуск (целое ≥ 1); по умолчанию из манифеста (`maxSteps`), иначе 20. Проверяется до подъёма MCP.
 - `--dry-run` — не писать в журнал; печатать раздел в stdout. Пропускается только
   `execute_sql` (БД не меняется), остальные MCP-инструменты вызываются реально.
 
@@ -166,7 +187,7 @@ stdio-подпроцесс из `node_modules`. Алиас `database` в `fd.mcp
 
 ## Модули
 
-- `config.ts` — конфиги: вендоры, каталог моделей, роли→модель+права, MCP (каталог серверов).
+- `config.ts` — конфиги: вендоры, каталог моделей, роли→модель+права, MCP (каталог серверов) + манифест `flowdini.yaml` (`parseManifest`/`loadManifest`/`findManifest`).
 - `llm.ts` — OpenAI-совместимый клиент (`chat/completions`, fetch).
 - `agent.ts` — tool-calling цикл роли.
 - `mcp.ts` — MCP-клиент к `vv-db-mcp` (stdio).
