@@ -23,6 +23,8 @@ flowdini run <taskDir> \
   --dry-run
 ```
 
+`flowdini` без аргументов показывает версию и полный список флагов (exit 0).
+
 ## Манифест проекта (`flowdini.yaml`)
 
 `flowdini.yaml` — «рут» проекта: лежит в корне (как `package.json`) и указывает

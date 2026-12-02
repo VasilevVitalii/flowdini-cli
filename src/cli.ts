@@ -1,12 +1,17 @@
 #!/usr/bin/env node
 // CLI автономного рантайма flowdini: `flowdini run <taskDir> [flags]`.
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { readSpec, validateSpec } from 'flowdini-engine';
 import { loadProviderConfig, loadModelConfig, loadRoleConfig, loadMcpConfig, loadManifest, findManifest, validateModelConfig, validateMcpConfig } from './config.js';
 import { BUILTIN_MCP } from './mcp.js';
 import type { TFdMcpClient } from './mcp.js';
 import { run } from './driver.js';
+
+// Версия пакета — из package.json (не дублируем литерал, чтобы не рассинхронизироваться при bump).
+const VERSION = JSON.parse(
+  readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
+).version as string;
 
 function usage(): string {
   return `flowdini — автономный рантайм (без Hermes/Codex)
@@ -57,6 +62,10 @@ function flags(argv: string[]): Record<string, string> {
 
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
+  if (argv.length === 0) {
+    process.stdout.write(`flowdini v${VERSION}\n\n${usage()}`);
+    process.exit(0);
+  }
   if (argv.length < 2 || argv[0] !== 'run') {
     process.stderr.write(usage());
     process.exit(2);
