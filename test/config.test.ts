@@ -262,21 +262,21 @@ describe('validateMcpConfig', () => {
 describe('parseManifest', () => {
   it('парсит полный манифест', () => {
     const m = parseManifest(
-      'spec: flowdini/fd.spec.yaml\nprovider: flowdini/fd.provider.yaml\nmodel: flowdini/fd.model.yaml\nrole: flowdini/fd.role.yaml\nmcp: flowdini/fd.mcp.yaml\ntask: tasks\nvaultRoot: flowdini/knowledge\n',
+      'spec-conf: flowdini/fd.spec.yaml\nprovider-conf: flowdini/fd.provider.yaml\nmodel-conf: flowdini/fd.model.yaml\nrole-conf: flowdini/fd.role.yaml\nmcp-conf: flowdini/fd.mcp.yaml\ntask-dir: tasks\nvault-dir: flowdini/knowledge\n',
     );
-    expect(m.spec).toBe('flowdini/fd.spec.yaml');
-    expect(m.provider).toBe('flowdini/fd.provider.yaml');
-    expect(m.model).toBe('flowdini/fd.model.yaml');
-    expect(m.role).toBe('flowdini/fd.role.yaml');
-    expect(m.mcp).toBe('flowdini/fd.mcp.yaml');
-    expect(m.task).toBe('tasks');
-    expect(m.vaultRoot).toBe('flowdini/knowledge');
+    expect(m.specConf).toBe('flowdini/fd.spec.yaml');
+    expect(m.providerConf).toBe('flowdini/fd.provider.yaml');
+    expect(m.modelConf).toBe('flowdini/fd.model.yaml');
+    expect(m.roleConf).toBe('flowdini/fd.role.yaml');
+    expect(m.mcpConf).toBe('flowdini/fd.mcp.yaml');
+    expect(m.taskDir).toBe('tasks');
+    expect(m.vaultDir).toBe('flowdini/knowledge');
   });
 
   it('минимальный манифест (без опций)', () => {
-    const m = parseManifest('spec: a\nprovider: b\nmodel: c\nrole: d\nmcp: e\n');
-    expect(m.task).toBeUndefined();
-    expect(m.vaultRoot).toBeUndefined();
+    const m = parseManifest('spec-conf: a\nprovider-conf: b\nmodel-conf: c\nrole-conf: d\nmcp-conf: e\n');
+    expect(m.taskDir).toBeUndefined();
+    expect(m.vaultDir).toBeUndefined();
   });
 
   it('пустой текст → ошибка', () => {
@@ -285,16 +285,16 @@ describe('parseManifest', () => {
 
   it('неизвестный ключ (connection) → ошибка', () => {
     expect(() =>
-      parseManifest('spec: a\nprovider: b\nmodel: c\nrole: d\nmcp: e\nconnection: aw\n'),
+      parseManifest('spec-conf: a\nprovider-conf: b\nmodel-conf: c\nrole-conf: d\nmcp-conf: e\nconnection: aw\n'),
     ).toThrow(/unknown key "connection"/);
   });
 
   it('обязательный путь отсутствует → ошибка', () => {
-    expect(() => parseManifest('spec: a\nprovider: b\nmodel: c\nrole: d\n')).toThrow(/mcp/);
+    expect(() => parseManifest('spec-conf: a\nprovider-conf: b\nmodel-conf: c\nrole-conf: d\n')).toThrow(/mcp-conf/);
   });
 
   it('task пустая строка → ошибка', () => {
-    expect(() => parseManifest('spec: a\nprovider: b\nmodel: c\nrole: d\nmcp: e\ntask: \n')).toThrow(/task/);
+    expect(() => parseManifest('spec-conf: a\nprovider-conf: b\nmodel-conf: c\nrole-conf: d\nmcp-conf: e\ntask-dir: \n')).toThrow(/task-dir/);
   });
 });
 
@@ -304,7 +304,7 @@ describe('findManifest', () => {
     try {
       const sub = join(root, 'a', 'b');
       mkdirSync(sub, { recursive: true });
-      writeFileSync(join(root, 'flowdini.yaml'), 'spec: s\nprovider: p\nmodel: m\nrole: r\nmcp: mcp\n');
+      writeFileSync(join(root, 'flowdini.yaml'), 'spec-conf: s\nprovider-conf: p\nmodel-conf: m\nrole-conf: r\nmcp-conf: mcp\n');
       expect(findManifest(sub)).toBe(join(root, 'flowdini.yaml'));
     } finally {
       rmSync(root, { recursive: true, force: true });

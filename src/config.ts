@@ -294,28 +294,28 @@ export function loadMcpConfig(path: string): TFdMcpConfig {
 
 // ---------------------------------------------------------------------------
 // Манифест flowdini.yaml — «рут» проекта (лежит в корне, как package.json).
-// Содержит пути к конфигам + опц. task (корень задач) и vaultRoot. Имя соединения
+// Содержит пути к конфигам + опц. task-dir (корень задач) и vault-dir. Имя соединения
 // БД (`connection`) здесь НЕ живёт — оно в fd.mcp.yaml; любой иной ключ — fail-closed.
 // ---------------------------------------------------------------------------
 
 /** Манифест проекта: пути к конфигам, относительные к каталогу самого манифеста. */
 export interface TFdManifest {
-  spec: string;
-  provider: string;
-  model: string;
-  role: string;
-  mcp: string;
-  task?: string;
-  vaultRoot?: string;
+  specConf: string;
+  providerConf: string;
+  modelConf: string;
+  roleConf: string;
+  mcpConf: string;
+  taskDir?: string;
+  vaultDir?: string;
 }
 
-const MANIFEST_KEYS = new Set(['spec', 'provider', 'model', 'role', 'mcp', 'task', 'vaultRoot']);
-const MANIFEST_REQUIRED = ['spec', 'provider', 'model', 'role', 'mcp'] as const;
+const MANIFEST_KEYS = new Set(['spec-conf', 'provider-conf', 'model-conf', 'role-conf', 'mcp-conf', 'task-dir', 'vault-dir']);
+const MANIFEST_REQUIRED = ['spec-conf', 'provider-conf', 'model-conf', 'role-conf', 'mcp-conf'] as const;
 
 export function parseManifest(text: string): TFdManifest {
   const raw = parseYaml(text) as unknown;
   if (raw === null || raw === undefined) {
-    throw new Error('manifest: empty file — spec/provider/model/role/mcp are required');
+    throw new Error('manifest: empty file — spec-conf/provider-conf/model-conf/role-conf/mcp-conf are required');
   }
   if (typeof raw !== 'object' || Array.isArray(raw)) {
     throw new Error('manifest: root must be an object (mapping)');
@@ -329,28 +329,28 @@ export function parseManifest(text: string): TFdManifest {
       throw new Error(`manifest.${key}: required (non-empty path)`);
     }
   }
-  let task: string | undefined;
-  if (obj.task !== undefined) {
-    if (typeof obj.task !== 'string' || obj.task === '') {
-      throw new Error('manifest.task: must be a non-empty string');
+  let taskDir: string | undefined;
+  if (obj['task-dir'] !== undefined) {
+    if (typeof obj['task-dir'] !== 'string' || obj['task-dir'] === '') {
+      throw new Error('manifest.task-dir: must be a non-empty string');
     }
-    task = obj.task;
+    taskDir = obj['task-dir'];
   }
-  let vaultRoot: string | undefined;
-  if (obj.vaultRoot !== undefined) {
-    if (typeof obj.vaultRoot !== 'string' || obj.vaultRoot === '') {
-      throw new Error('manifest.vaultRoot: must be a non-empty string');
+  let vaultDir: string | undefined;
+  if (obj['vault-dir'] !== undefined) {
+    if (typeof obj['vault-dir'] !== 'string' || obj['vault-dir'] === '') {
+      throw new Error('manifest.vault-dir: must be a non-empty string');
     }
-    vaultRoot = obj.vaultRoot;
+    vaultDir = obj['vault-dir'];
   }
   return {
-    spec: obj.spec as string,
-    provider: obj.provider as string,
-    model: obj.model as string,
-    role: obj.role as string,
-    mcp: obj.mcp as string,
-    task,
-    vaultRoot,
+    specConf: obj['spec-conf'] as string,
+    providerConf: obj['provider-conf'] as string,
+    modelConf: obj['model-conf'] as string,
+    roleConf: obj['role-conf'] as string,
+    mcpConf: obj['mcp-conf'] as string,
+    taskDir,
+    vaultDir,
   };
 }
 

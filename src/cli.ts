@@ -23,19 +23,19 @@ overrides the manifest; without a manifest, ./fd.*.yaml defaults are used.
 task (task root), the value is treated as a task name inside it.
 
 Flags:
-  --spec <path>        SPEC file (fd.spec.yaml); default from manifest, else ./fd.spec.yaml
-  --provider <path>    LLM vendors (fd.provider.yaml); default from manifest, else ./fd.provider.yaml
-  --model <path>       model catalog (fd.model.yaml); default from manifest, else ./fd.model.yaml
-  --role <path>        roles -> models + MCP permissions (fd.role.yaml); default from manifest, else ./fd.role.yaml
-  --mcp <path>         built-in MCP server catalog (fd.mcp.yaml); default from manifest, else ./fd.mcp.yaml
-  --vault-root <path>  vault root for context/fd-vault; default from manifest, else taskDir
-  --max-steps <n>      step limit per run; default 20
-  --dry-run            do not write to the journal (print the section to stdout)
+  --spec-conf <path>     SPEC file (fd.spec.yaml); default from manifest, else ./fd.spec.yaml
+  --provider-conf <path> LLM vendors (fd.provider.yaml); default from manifest, else ./fd.provider.yaml
+  --model-conf <path>    model catalog (fd.model.yaml); default from manifest, else ./fd.model.yaml
+  --role-conf <path>     roles -> models + MCP permissions (fd.role.yaml); default from manifest, else ./fd.role.yaml
+  --mcp-conf <path>      built-in MCP server catalog (fd.mcp.yaml); default from manifest, else ./fd.mcp.yaml
+  --vault-dir <path>     vault root for context/fd-vault; default from manifest, else taskDir
+  --max-steps <n>        step limit per run; default 20
+  --dry-run              do not write to the journal (print the section to stdout)
 `;
 }
 
 const VALUE_FLAGS = new Set([
-  '--spec', '--provider', '--model', '--role', '--mcp', '--vault-root', '--max-steps',
+  '--spec-conf', '--provider-conf', '--model-conf', '--role-conf', '--mcp-conf', '--vault-dir', '--max-steps',
 ]);
 const BOOL_FLAGS = new Set(['--dry-run']);
 
@@ -72,29 +72,29 @@ async function main(): Promise<void> {
     process.stderr.write(usage());
     process.exit(2);
   }
-  let taskDir = argv[1];
+  let taskArg = argv[1];
   const f = flags(argv.slice(2));
 
   // Манифест flowdini.yaml — «рут» проекта: ищем от cwd вверх, затем от taskDir
   // вверх (задача может лежать в подкаталоге проекта). Пути конфигов в манифесте
   // — относительные к каталогу манифеста; флаг CLI перебивает манифест.
-  const manifestPath = findManifest(process.cwd()) ?? findManifest(resolve(taskDir));
+  const manifestPath = findManifest(process.cwd()) ?? findManifest(resolve(taskArg));
   const manifest = manifestPath !== null ? loadManifest(manifestPath) : undefined;
   const manifestBase = manifestPath !== null ? dirname(manifestPath) : process.cwd();
 
   // Задача: полный путь (абсолютный или от cwd) работает как раньше; иначе `<taskDir>`
-  // — имя задачи, резолвится внутри корня задач из манифеста (`task`).
-  if (manifest?.task !== undefined) {
-    const direct = resolve(taskDir);
-    if (!existsSync(direct)) taskDir = resolve(manifestBase, manifest.task, taskDir);
+  // — имя задачи, резолвится внутри корня задач из манифеста (`task-dir`).
+  if (manifest?.taskDir !== undefined) {
+    const direct = resolve(taskArg);
+    if (!existsSync(direct)) taskArg = resolve(manifestBase, manifest.taskDir, taskArg);
   }
 
-  const specPath = f['--spec'] ?? (manifest ? resolve(manifestBase, manifest.spec) : 'fd.spec.yaml');
-  const providerPath = f['--provider'] ?? (manifest ? resolve(manifestBase, manifest.provider) : 'fd.provider.yaml');
-  const modelPath = f['--model'] ?? (manifest ? resolve(manifestBase, manifest.model) : 'fd.model.yaml');
-  const rolePath = f['--role'] ?? (manifest ? resolve(manifestBase, manifest.role) : 'fd.role.yaml');
-  const mcpPath = f['--mcp'] ?? (manifest ? resolve(manifestBase, manifest.mcp) : 'fd.mcp.yaml');
-  const vaultRoot = f['--vault-root'] ?? (manifest?.vaultRoot !== undefined ? resolve(manifestBase, manifest.vaultRoot) : undefined);
+  const specPath = f['--spec-conf'] ?? (manifest ? resolve(manifestBase, manifest.specConf) : 'fd.spec.yaml');
+  const providerPath = f['--provider-conf'] ?? (manifest ? resolve(manifestBase, manifest.providerConf) : 'fd.provider.yaml');
+  const modelPath = f['--model-conf'] ?? (manifest ? resolve(manifestBase, manifest.modelConf) : 'fd.model.yaml');
+  const rolePath = f['--role-conf'] ?? (manifest ? resolve(manifestBase, manifest.roleConf) : 'fd.role.yaml');
+  const mcpPath = f['--mcp-conf'] ?? (manifest ? resolve(manifestBase, manifest.mcpConf) : 'fd.mcp.yaml');
+  const vaultRoot = f['--vault-dir'] ?? (manifest?.vaultDir !== undefined ? resolve(manifestBase, manifest.vaultDir) : undefined);
 
   const spec = await readSpec(specPath);
   const specErrors = validateSpec(spec);
@@ -152,7 +152,7 @@ async function main(): Promise<void> {
   const dryRun = f['--dry-run'] === 'true';
   try {
     const res = await run({
-      taskDir,
+      taskDir: taskArg,
       spec,
       provider,
       model,

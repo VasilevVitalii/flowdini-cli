@@ -14,11 +14,11 @@ npm install
 npm run build
 
 flowdini run <taskDir> \
-  --spec fd.spec.yaml \
-  --provider fd.provider.yaml \
-  --model fd.model.yaml \
-  --role fd.role.yaml \
-  --mcp fd.mcp.yaml \
+  --spec-conf fd.spec.yaml \
+  --provider-conf fd.provider.yaml \
+  --model-conf fd.model.yaml \
+  --role-conf fd.role.yaml \
+  --mcp-conf fd.mcp.yaml \
   --max-steps 8 \
   --dry-run
 ```
@@ -28,34 +28,34 @@ flowdini run <taskDir> \
 ## Манифест проекта (`flowdini.yaml`)
 
 `flowdini.yaml` — «рут» проекта: лежит в корне (как `package.json`) и указывает
-пути к конфигам + опц. `task` (корень задач) и `vaultRoot`; относительные пути —
+пути к конфигам + опц. `task-dir` (корень задач) и `vault-dir`; относительные пути —
 от каталога манифеста. CLI ищет его от cwd и от `<taskDir>` вверх по дереву; без
 манифеста — дефолты `./fd.*.yaml` в cwd. Флаг CLI перебивает манифест.
 
 ```yaml
-spec: flowdini/fd.spec.yaml            # обязателен
-provider: flowdini/fd.provider.yaml    # обязателен
-model: flowdini/fd.model.yaml          # обязателен
-role: flowdini/fd.role.yaml            # обязателен
-mcp: flowdini/fd.mcp.yaml              # обязателен
-task: tasks                            # опц. — корень задач (имя задачи в `run` резолвится сюда)
-vaultRoot: flowdini/knowledge          # опц. — корень vault (дефолт taskDir)
+spec-conf: flowdini/fd.spec.yaml         # обязателен
+provider-conf: flowdini/fd.provider.yaml # обязателен
+model-conf: flowdini/fd.model.yaml       # обязателен
+role-conf: flowdini/fd.role.yaml         # обязателен
+mcp-conf: flowdini/fd.mcp.yaml           # обязателен
+task-dir: tasks                          # опц. — корень задач (имя задачи в `run` резолвится сюда)
+vault-dir: flowdini/knowledge            # опц. — корень vault (дефолт taskDir)
 ```
 
 Имя соединения БД (`connection`) в манифесте НЕ задаётся — оно в `fd.mcp.yaml`;
 любой иной ключ манифеста — ошибка на старте (fail-closed). При наличии
 манифеста запуск без флагов: `flowdini run <taskDir>`; если `<taskDir>` не
-является путём и в манифесте задан `task`, значение трактуется как имя задачи
+является путём и в манифесте задан `task-dir`, значение трактуется как имя задачи
 внутри `<корень>/<task>` (полный путь тоже работает).
 
 Флаги:
 
-- `--spec <path>` — SPEC-конфиг (оси цикла + `budget`/`context` по ролям); по умолчанию из манифеста, иначе `fd.spec.yaml` в cwd.
-- `--provider <path>` — вендоры LLM (реквизиты доступа); по умолчанию из манифеста, иначе `fd.provider.yaml` в cwd.
-- `--model <path>` — каталог моделей (наше имя → вендор); по умолчанию из манифеста, иначе `fd.model.yaml` в cwd.
-- `--role <path>` — роли → модели + права MCP (`mcp.<алиас>.allow`); по умолчанию из манифеста, иначе `fd.role.yaml` в cwd.
-- `--mcp <path>` — каталог встроенных MCP-серверов (`mcp.<алиас>.config` + `connection`); по умолчанию из манифеста, иначе `fd.mcp.yaml` в cwd.
-- `--vault-root <path>` — корень vault для `context`/`fd-vault`; по умолчанию из манифеста (`vaultRoot`), иначе `<taskDir>`.
+- `--spec-conf <path>` — SPEC-конфиг (оси цикла + `budget`/`context` по ролям); по умолчанию из манифеста, иначе `fd.spec.yaml` в cwd.
+- `--provider-conf <path>` — вендоры LLM (реквизиты доступа); по умолчанию из манифеста, иначе `fd.provider.yaml` в cwd.
+- `--model-conf <path>` — каталог моделей (наше имя → вендор); по умолчанию из манифеста, иначе `fd.model.yaml` в cwd.
+- `--role-conf <path>` — роли → модели + права MCP (`mcp.<алиас>.allow`); по умолчанию из манифеста, иначе `fd.role.yaml` в cwd.
+- `--mcp-conf <path>` — каталог встроенных MCP-серверов (`mcp.<алиас>.config` + `connection`); по умолчанию из манифеста, иначе `fd.mcp.yaml` в cwd.
+- `--vault-dir <path>` — корень vault для `context`/`fd-vault`; по умолчанию из манифеста (`vault-dir`), иначе `<taskDir>`.
 - `--max-steps <n>` — лимит шагов за запуск (целое ≥ 1); по умолчанию 20. Проверяется до подъёма MCP.
 - `--dry-run` — не писать в журнал; печатать раздел в stdout. Пропускается только
   `execute_sql` (БД не меняется), остальные MCP-инструменты вызываются реально.
