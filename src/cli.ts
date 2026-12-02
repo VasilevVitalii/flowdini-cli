@@ -10,8 +10,8 @@ import { run } from './driver.js';
 import { VERSION } from './version.js';
 
 function usage(): string {
-  return `flowdini — autonomous runner for fd-tasks: AI roles take turns writing a
-markdown task journal and work on database objects through a built-in MCP server.
+  return `flowdini — database-first software development: AI roles write a markdown
+task journal and build database objects via a built-in MCP server.
 
 Usage:
   flowdini run <taskDir|task name> [flags]
