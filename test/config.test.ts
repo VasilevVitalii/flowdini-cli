@@ -6,14 +6,14 @@ import {
   parseProviderConfig,
   parseModelConfig,
   parseRoleConfig,
-  parseMcpConfig,
+  parseDbConfig,
   parseManifest,
   findManifest,
   validateModelConfig,
-  validateMcpConfig,
+  validateDbConfig,
   resolveModel,
   resolveRole,
-  roleMcpAllow,
+  roleDbAllow,
 } from '../src/config.js';
 
 describe('parseProviderConfig', () => {
@@ -136,17 +136,17 @@ describe('validateModelConfig', () => {
 });
 
 describe('parseRoleConfig', () => {
-  it('парсит роль → модель + права MCP', () => {
+  it('парсит роль → модель + права DB', () => {
     const cfg = parseRoleConfig(
-      'role:\n  AI.CODER:\n    model: deepseek-v4-pro\n    mcp:\n      database:\n        allow: [execute_sql, get_definition]\n',
+      'role:\n  AI.CODER:\n    model: deepseek-v4-pro\n    db:\n      database:\n        allow: [execSql, getDdl]\n',
     );
     expect(cfg.role['AI.CODER'].model).toBe('deepseek-v4-pro');
-    expect(cfg.role['AI.CODER'].mcp?.database.allow).toEqual(['execute_sql', 'get_definition']);
+    expect(cfg.role['AI.CODER'].db?.database.allow).toEqual(['execSql', 'getDdl']);
   });
 
-  it('роль без mcp → mcp undefined', () => {
+  it('роль без db → db undefined', () => {
     const cfg = parseRoleConfig('role:\n  AI.WRITER:\n    model: deepseek-v4-pro\n');
-    expect(cfg.role['AI.WRITER'].mcp).toBeUndefined();
+    expect(cfg.role['AI.WRITER'].db).toBeUndefined();
   });
 
   it('пустой текст → пустые роли', () => {
@@ -163,34 +163,34 @@ describe('parseRoleConfig', () => {
 
   it('allow не массив строк → ошибка', () => {
     expect(() =>
-      parseRoleConfig('role:\n  AI.CODER:\n    model: m\n    mcp:\n      database:\n        allow: [1]\n'),
+      parseRoleConfig('role:\n  AI.CODER:\n    model: m\n    db:\n      database:\n        allow: [1]\n'),
     ).toThrow(/array of strings/);
   });
 });
 
 describe('resolveRole', () => {
   const cfg = parseRoleConfig(
-    'role:\n  AI.CODER:\n    model: base\n    mcp:\n      database:\n        allow: [execute_sql]\n' +
+    'role:\n  AI.CODER:\n    model: base\n    db:\n      database:\n        allow: [execSql]\n' +
       '  AI.CODER.JUNIOR:\n    model: junior\n' +
-      '  AI.CODER.SENIOR:\n    model: senior\n    mcp:\n      database:\n        allow: [get_definition]\n',
+      '  AI.CODER.SENIOR:\n    model: senior\n    db:\n      database:\n        allow: [getDdl]\n',
   );
 
-  it('INSTANCE без своей записи наследует model/mcp от FUNC', () => {
+  it('INSTANCE без своей записи наследует model/db от FUNC', () => {
     const r = resolveRole(cfg, 'AI.CODER.APPRENTICE')!;
     expect(r.model).toBe('base');
-    expect(r.mcp?.database.allow).toEqual(['execute_sql']);
+    expect(r.db?.database.allow).toEqual(['execSql']);
   });
 
-  it('INSTANCE со своей записью: model свой, mcp (отсутствует) от FUNC', () => {
+  it('INSTANCE со своей записью: model свой, db (отсутствует) от FUNC', () => {
     const r = resolveRole(cfg, 'AI.CODER.JUNIOR')!;
     expect(r.model).toBe('junior');
-    expect(r.mcp?.database.allow).toEqual(['execute_sql']);
+    expect(r.db?.database.allow).toEqual(['execSql']);
   });
 
-  it('mcp у INSTANCE задан — заменяет FUNC целиком (allow не объединяется)', () => {
+  it('db у INSTANCE задан — заменяет FUNC целиком (allow не объединяется)', () => {
     const r = resolveRole(cfg, 'AI.CODER.SENIOR')!;
     expect(r.model).toBe('senior');
-    expect(r.mcp?.database.allow).toEqual(['get_definition']);
+    expect(r.db?.database.allow).toEqual(['getDdl']);
   });
 
   it('нет ни INSTANCE, ни FUNC → undefined', () => {
@@ -198,61 +198,61 @@ describe('resolveRole', () => {
   });
 });
 
-describe('roleMcpAllow', () => {
+describe('roleDbAllow', () => {
   it('объединяет allow по всем серверам', () => {
     const r = parseRoleConfig(
-      'role:\n  AI.CODER:\n    model: m\n    mcp:\n      database:\n        allow: [a, b]\n      files:\n        allow: [b, c]\n',
+      'role:\n  AI.CODER:\n    model: m\n    db:\n      database:\n        allow: [a, b]\n      files:\n        allow: [b, c]\n',
     ).role['AI.CODER'];
-    expect(roleMcpAllow(r)).toEqual(['a', 'b', 'c']);
+    expect(roleDbAllow(r)).toEqual(['a', 'b', 'c']);
   });
 
-  it('без mcp → пустой список', () => {
+  it('без db → пустой список', () => {
     const r = parseRoleConfig('role:\n  AI.WRITER:\n    model: m\n').role['AI.WRITER'];
-    expect(roleMcpAllow(r)).toEqual([]);
+    expect(roleDbAllow(r)).toEqual([]);
   });
 });
 
-describe('parseMcpConfig', () => {
+describe('parseDbConfig', () => {
   it('парсит каталог серверов (алиас → config + connection)', () => {
-    const cfg = parseMcpConfig('mcp:\n  database:\n    config-dir: ../.connect.json\n    connection: mssql\n');
-    expect(cfg.mcp.database.configDir).toBe('../.connect.json');
-    expect(cfg.mcp.database.connection).toBe('mssql');
+    const cfg = parseDbConfig('db:\n  database:\n    config-dir: ../.connect.json\n    connection: mssql\n');
+    expect(cfg.db.database.configDir).toBe('../.connect.json');
+    expect(cfg.db.database.connection).toBe('mssql');
   });
 
   it('сервер без config (объявлен, но не подключён)', () => {
-    const cfg = parseMcpConfig('mcp:\n  database: {}\n');
-    expect(cfg.mcp.database.configDir).toBeUndefined();
-    expect(cfg.mcp.database.connection).toBeUndefined();
+    const cfg = parseDbConfig('db:\n  database: {}\n');
+    expect(cfg.db.database.configDir).toBeUndefined();
+    expect(cfg.db.database.connection).toBeUndefined();
   });
 
   it('пустой текст → пустой каталог', () => {
-    expect(parseMcpConfig('').mcp).toEqual({});
+    expect(parseDbConfig('').db).toEqual({});
   });
 
   it('неизвестный ключ сервера → ошибка', () => {
-    expect(() => parseMcpConfig('mcp:\n  database:\n    server: s\n')).toThrow(/unknown key/);
+    expect(() => parseDbConfig('db:\n  database:\n    server: s\n')).toThrow(/unknown key/);
   });
 
   it('config не строка → ошибка', () => {
-    expect(() => parseMcpConfig('mcp:\n  database:\n    config-dir: [1]\n')).toThrow(/config-dir/);
+    expect(() => parseDbConfig('db:\n  database:\n    config-dir: [1]\n')).toThrow(/config-dir/);
   });
 
   it('connection не строка → ошибка', () => {
-    expect(() => parseMcpConfig('mcp:\n  database:\n    connection: [1]\n')).toThrow(/connection/);
+    expect(() => parseDbConfig('db:\n  database:\n    connection: [1]\n')).toThrow(/connection/);
   });
 });
 
-describe('validateMcpConfig', () => {
-  const mcp = parseMcpConfig('mcp:\n  database:\n    config-dir: ../.connect.json\n');
+describe('validateDbConfig', () => {
+  const db = parseDbConfig('db:\n  database:\n    config-dir: ../.connect.json\n');
 
   it('роль ссылается на объявленный сервер — ошибок нет', () => {
-    const role = parseRoleConfig('role:\n  AI.CODER:\n    model: m\n    mcp:\n      database:\n        allow: [execute_sql]\n');
-    expect(validateMcpConfig(mcp, role)).toEqual([]);
+    const role = parseRoleConfig('role:\n  AI.CODER:\n    model: m\n    db:\n      database:\n        allow: [execSql]\n');
+    expect(validateDbConfig(db, role)).toEqual([]);
   });
 
   it('роль ссылается на необъявленный сервер — висячая ссылка (fail-closed)', () => {
-    const role = parseRoleConfig('role:\n  AI.CODER:\n    model: m\n    mcp:\n      files:\n        allow: [read]\n');
-    const errs = validateMcpConfig(mcp, role);
+    const role = parseRoleConfig('role:\n  AI.CODER:\n    model: m\n    db:\n      files:\n        allow: [read]\n');
+    const errs = validateDbConfig(db, role);
     expect(errs).toHaveLength(1);
     expect(errs[0].name).toBe('AI.CODER');
     expect(errs[0].error).toMatch(/files/);
@@ -262,21 +262,21 @@ describe('validateMcpConfig', () => {
 describe('parseManifest', () => {
   it('парсит полный манифест', () => {
     const m = parseManifest(
-      'spec-conf: flowdini/fd.spec.yaml\nprovider-conf: flowdini/fd.provider.yaml\nmodel-conf: flowdini/fd.model.yaml\nrole-conf: flowdini/fd.role.yaml\nmcp-conf: flowdini/fd.mcp.yaml\ntask-dir: tasks\nvault-dir: flowdini/knowledge\n',
+      'spec-conf: flowdini/fd.spec.yaml\nprovider-conf: flowdini/fd.provider.yaml\nmodel-conf: flowdini/fd.model.yaml\nrole-conf: flowdini/fd.role.yaml\ndb-conf: flowdini/fd.db.yaml\ntask-dir: tasks\nknowledge-dir: flowdini/knowledge\n',
     );
     expect(m.specConf).toBe('flowdini/fd.spec.yaml');
     expect(m.providerConf).toBe('flowdini/fd.provider.yaml');
     expect(m.modelConf).toBe('flowdini/fd.model.yaml');
     expect(m.roleConf).toBe('flowdini/fd.role.yaml');
-    expect(m.mcpConf).toBe('flowdini/fd.mcp.yaml');
+    expect(m.dbConf).toBe('flowdini/fd.db.yaml');
     expect(m.taskDir).toBe('tasks');
-    expect(m.vaultDir).toBe('flowdini/knowledge');
+    expect(m.knowledgeDir).toBe('flowdini/knowledge');
   });
 
   it('минимальный манифест (без опций)', () => {
-    const m = parseManifest('spec-conf: a\nprovider-conf: b\nmodel-conf: c\nrole-conf: d\nmcp-conf: e\n');
+    const m = parseManifest('spec-conf: a\nprovider-conf: b\nmodel-conf: c\nrole-conf: d\ndb-conf: e\n');
     expect(m.taskDir).toBeUndefined();
-    expect(m.vaultDir).toBeUndefined();
+    expect(m.knowledgeDir).toBeUndefined();
   });
 
   it('пустой текст → ошибка', () => {
@@ -285,16 +285,16 @@ describe('parseManifest', () => {
 
   it('неизвестный ключ (connection) → ошибка', () => {
     expect(() =>
-      parseManifest('spec-conf: a\nprovider-conf: b\nmodel-conf: c\nrole-conf: d\nmcp-conf: e\nconnection: aw\n'),
+      parseManifest('spec-conf: a\nprovider-conf: b\nmodel-conf: c\nrole-conf: d\ndb-conf: e\nconnection: aw\n'),
     ).toThrow(/unknown key "connection"/);
   });
 
   it('обязательный путь отсутствует → ошибка', () => {
-    expect(() => parseManifest('spec-conf: a\nprovider-conf: b\nmodel-conf: c\nrole-conf: d\n')).toThrow(/mcp-conf/);
+    expect(() => parseManifest('spec-conf: a\nprovider-conf: b\nmodel-conf: c\nrole-conf: d\n')).toThrow(/db-conf/);
   });
 
   it('task пустая строка → ошибка', () => {
-    expect(() => parseManifest('spec-conf: a\nprovider-conf: b\nmodel-conf: c\nrole-conf: d\nmcp-conf: e\ntask-dir: \n')).toThrow(/task-dir/);
+    expect(() => parseManifest('spec-conf: a\nprovider-conf: b\nmodel-conf: c\nrole-conf: d\ndb-conf: e\ntask-dir: \n')).toThrow(/task-dir/);
   });
 });
 
@@ -304,7 +304,7 @@ describe('findManifest', () => {
     try {
       const sub = join(root, 'a', 'b');
       mkdirSync(sub, { recursive: true });
-      writeFileSync(join(root, 'flowdini.yaml'), 'spec-conf: s\nprovider-conf: p\nmodel-conf: m\nrole-conf: r\nmcp-conf: mcp\n');
+      writeFileSync(join(root, 'flowdini.yaml'), 'spec-conf: s\nprovider-conf: p\nmodel-conf: m\nrole-conf: r\ndb-conf: db\n');
       expect(findManifest(sub)).toBe(join(root, 'flowdini.yaml'));
     } finally {
       rmSync(root, { recursive: true, force: true });

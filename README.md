@@ -1,8 +1,9 @@
 # flowdini-cli
 
 Автономный рантайм исполнения ролей flowdini. Сам читает SPEC, сам вызывает
-LLM-провайдеров через их API, сам держит MCP-клиент к `vv-db-mcp`, сам пишет
-журнал. **Без Hermes / Codex / Claude Code** — внешних агентов нет.
+LLM-провайдеров через их API, сам подключается к БД напрямую (in-process, поверх
+`vv-db-connection`), сам пишет журнал. **Без Hermes / Codex / Claude Code** —
+внешних агентов нет.
 
 `flowdini-engine` — детерминированная библиотека (планирование, валидация,
 снапшоты). `flowdini-cli` — исполнитель поверх неё.
@@ -18,7 +19,7 @@ flowdini run <taskDir> \
   --provider-conf fd.provider.yaml \
   --model-conf fd.model.yaml \
   --role-conf fd.role.yaml \
-  --mcp-conf fd.mcp.yaml \
+  --db-conf fd.db.yaml \
   --max-steps 8 \
   --dry-run
 ```
@@ -28,7 +29,7 @@ flowdini run <taskDir> \
 ## Манифест проекта (`flowdini.yaml`)
 
 `flowdini.yaml` — «рут» проекта: лежит в корне (как `package.json`) и указывает
-пути к конфигам + опц. `task-dir` (корень задач) и `vault-dir`; относительные пути —
+пути к конфигам + опц. `task-dir` (корень задач) и `knowledge-dir`; относительные пути —
 от каталога манифеста. CLI ищет его от cwd и от `<taskDir>` вверх по дереву; без
 манифеста — дефолты `./fd.*.yaml` в cwd. Флаг CLI перебивает манифест.
 
@@ -37,12 +38,12 @@ spec-conf: flowdini/fd.spec.yaml         # обязателен
 provider-conf: flowdini/fd.provider.yaml # обязателен
 model-conf: flowdini/fd.model.yaml       # обязателен
 role-conf: flowdini/fd.role.yaml         # обязателен
-mcp-conf: flowdini/fd.mcp.yaml           # обязателен
+db-conf: flowdini/fd.db.yaml             # обязателен
 task-dir: tasks                          # опц. — корень задач (имя задачи в `run` резолвится сюда)
-vault-dir: flowdini/knowledge            # опц. — корень vault (дефолт taskDir)
+knowledge-dir: flowdini/knowledge            # опц. — корень knowledge (дефолт taskDir)
 ```
 
-Имя соединения БД (`connection`) в манифесте НЕ задаётся — оно в `fd.mcp.yaml`;
+Имя соединения БД (`connection`) в манифесте НЕ задаётся — оно в `fd.db.yaml`;
 любой иной ключ манифеста — ошибка на старте (fail-closed). При наличии
 манифеста запуск без флагов: `flowdini run <taskDir>`; если `<taskDir>` не
 является путём и в манифесте задан `task-dir`, значение трактуется как имя задачи
@@ -53,12 +54,12 @@ vault-dir: flowdini/knowledge            # опц. — корень vault (де�
 - `--spec-conf <path>` — SPEC-конфиг (оси цикла + `budget`/`context` по ролям); по умолчанию из манифеста, иначе `fd.spec.yaml` в cwd.
 - `--provider-conf <path>` — вендоры LLM (реквизиты доступа); по умолчанию из манифеста, иначе `fd.provider.yaml` в cwd.
 - `--model-conf <path>` — каталог моделей (наше имя → вендор); по умолчанию из манифеста, иначе `fd.model.yaml` в cwd.
-- `--role-conf <path>` — роли → модели + права MCP (`mcp.<алиас>.allow`); по умолчанию из манифеста, иначе `fd.role.yaml` в cwd.
-- `--mcp-conf <path>` — каталог встроенных MCP-серверов (`mcp.<алиас>.config-dir` + `connection`); по умолчанию из манифеста, иначе `fd.mcp.yaml` в cwd.
-- `--vault-dir <path>` — корень vault для `context`/`fd-vault`; по умолчанию из манифеста (`vault-dir`), иначе `<taskDir>`.
-- `--max-steps <n>` — лимит шагов за запуск (целое ≥ 1); по умолчанию 20. Проверяется до подъёма MCP.
+- `--role-conf <path>` — роли → модели + права на инструменты БД (`db.<алиас>.allow`); по умолчанию из манифеста, иначе `fd.role.yaml` в cwd.
+- `--db-conf <path>` — каталог источников БД (`db.<алиас>.config-dir` + `connection`); по умолчанию из манифеста, иначе `fd.db.yaml` в cwd.
+- `--knowledge-dir <path>` — корень knowledge для `context`/`fd-knowledge`; по умолчанию из манифеста (`knowledge-dir`), иначе `<taskDir>`.
+- `--max-steps <n>` — лимит шагов за запуск (целое ≥ 1); по умолчанию 20. Проверяется до открытия БД.
 - `--dry-run` — не писать в журнал; печатать раздел в stdout. Пропускается только
-  `execute_sql` (БД не меняется), остальные MCP-инструменты вызываются реально.
+  `execSql` (БД не меняется), остальные инструменты БД вызываются реально.
 
 Ключи провайдеров лежат прямо в `fd.provider.yaml` (`api-key`). Файл с ключами
 в git не коммитить.
@@ -70,40 +71,40 @@ vault-dir: flowdini/knowledge            # опц. — корень vault (де�
 (`budget`, `context`). Модель роли и инструменты — в отдельных файлах ниже.
 
 `fd.role.yaml` — роли → модель (наше имя из `fd.model.yaml`) + права на инструменты
-встроенных MCP-серверов (`mcp.<алиас>.allow`). `INSTANCE` наследует `FUNC`
-(`AI.CODER.JUNIOR` без своей записи берёт `model`/`mcp` от `AI.CODER`); массив
+встроенных источников БД (`db.<алиас>.allow`). `INSTANCE` наследует `FUNC`
+(`AI.CODER.JUNIOR` без своей записи берёт `model`/`db` от `AI.CODER`); массив
 `allow` при наследовании заменяется целиком:
 
 ```yaml
 role:
   AI.ANALYST:
     model: deepseek-v4-pro
-    mcp:
+    db:
       database:
-        allow: [get_definition, describe_table, list_tables, list_views, list_routines]
+        allow: [getDdl, describeTable, listTables, listViews, listRoutines]
   AI.CODER:
     model: deepseek-v4-pro
-    mcp:
+    db:
       database:
-        allow: [execute_sql, get_definition, describe_table, list_tables, list_views, list_routines]
+        allow: [execSql, getDdl, describeTable, listTables, listViews, listRoutines]
   AI.CODER.JUNIOR:
     model: deepseek-v4-pro
   AI.REVIEWER:
     model: deepseek-v4-pro
-    mcp:
+    db:
       database:
-        allow: [get_definition, describe_table, list_tables, list_views, list_routines]
+        allow: [getDdl, describeTable, listTables, listViews, listRoutines]
 ```
 
-`fd.mcp.yaml` — каталог встроенных MCP-серверов: алиас (фиксированное встроенное
-имя, сейчас один — `database` = `vv-db-mcp`) → `config-dir` (путь к конфигу сервера
+`fd.db.yaml` — каталог источников БД: алиас (фиксированное встроенное имя, сейчас
+один — `database` = прямой `vv-db-connection`) → `config-dir` (путь к конфигу
 `.connect.json`: абсолютный или относительный к каталогу этого файла) +
-`connection` (имя соединения внутри этого конфига — передаётся инструментам как
-аргумент `connection`). Файл коммитится; креды живут в gitignore-енном
-`.connect.json`, поэтому machine-specific путей в коммите нет:
+`connection` (имя соединения внутри этого конфига — им открывается соединение).
+Файл коммитится; креды живут в gitignore-енном `.connect.json`, поэтому
+machine-specific путей в коммите нет:
 
 ```yaml
-mcp:
+db:
   database:
     config-dir: ../.connect.json
     connection: mssql
@@ -115,10 +116,10 @@ mcp:
 provider:
   deepseek:
     base-url: https://api.deepseek.com/v1
-    api-key: sk-...
+    api-key: ***
   routerai:
     base-url: https://routerai.ru/api/v1
-    api-key: ...
+    api-key: ***
 ```
 
 `fd.model.yaml` — каталог моделей (наше имя → вендор + имя у вендора):
@@ -135,19 +136,19 @@ model:
 Модель роли — наше имя из `fd.model.yaml` (см. `fd.role.yaml`); `vendor-model`
 (если задан) — имя, под которым модель известна вендору. Модель без
 существующего вендора — ошибка при загрузке; незакреплённая модель — стоп
-прогона. Права роли на инструменты MCP задаёт `fd.role.yaml: mcp.<алиас>.allow`
-(наследование `INSTANCE`→`FUNC`); `execute_sql` без ограничений, поэтому граница
+прогона. Права роли на инструменты БД задаёт `fd.role.yaml: db.<алиас>.allow`
+(наследование `INSTANCE`→`FUNC`); `execSql` без ограничений, поэтому граница
 «что роли можно менять» держится промптом роли, а не техническим фильтром.
 
 ## Цикл исполнения
 
-`nextStep` → `roleBrief` → агент-роль (LLM + инструменты MCP) → раздел журнала →
+`nextStep` → `roleBrief` → агент-роль (LLM + инструменты БД) → раздел журнала →
 `taskCheck` → снапшот (после `CODE`/`FIX`). Останавливается, когда:
 
 - `nextStep` вернул `null` (DONE или нет открытых дуг);
 - следующая дуга адресована `HUMAN.*` — рантайм не исполняет людей, ждёт их
   вручную (в т.ч. гибридный гейт `## Q` к `HUMAN.CODER`);
-- сбой (ошибка SPEC, роли, сверки плана, снапшота, недоступный инструмент MCP) —
+- сбой (ошибка SPEC, роли, сверки плана, снапшота, недоступный инструмент БД) —
   exit-код 1;
 - исчерпан `--max-steps` при открытых дугах — exit-код 0 с подсказкой «запусти снова».
 
@@ -174,26 +175,28 @@ model:
   резюме) — отдельный файл в `<taskDir>`, не индексируется `taskCheck` (как
   `issue-draft.md`/`issue-dom.md`), то есть не участвует в дугах журнала.
 
-## Инструменты БД (MCP)
+## Инструменты БД
 
-`vv-db-mcp` — встроенный npm-пакет (зависимость `flowdini-cli`), поднимается как
-stdio-подпроцесс из `node_modules`. Алиас `database` в `fd.mcp.yaml` резолвится
-встроенным реестром `BUILTIN_MCP`; `config-dir` — путь к конфигу сервера
-`.connect.json` (абсолютный или относительный к каталогу `fd.mcp.yaml`),
-`connection` — имя соединения из этого конфига (аргумент инструментов БД).
-Роли получают инструменты по `fd.role.yaml: mcp.database.allow`; роль, ссылающаяся
-на сервер, которого нет в `fd.mcp.yaml`, падает на старте (fail-closed). Кодер —
-`execute_sql` / `get_definition`, аналитик/ревьюер — read-only
-(`get_definition` / `describe_*`).
+`vv-db-connection` — npm-зависимость `flowdini-cli`, подключается напрямую
+(in-process), без промежуточного MCP-сервера. Алиас `database` в `fd.db.yaml`
+открывает `DbConnection` из конфига `.connect.json` (`config-dir`) по имени
+`connection`. Роли получают инструменты по `fd.role.yaml: db.database.allow`;
+роль, ссылающаяся на источник, которого нет в `fd.db.yaml`, падает на старте
+(fail-closed). Кодер — `execSql` / `getDdl`, аналитик/ревьюер — read-only
+(`getDdl` / `describeTable` / `listTables` / `listViews` / `listRoutines`).
 
-Лог вызовов MCP не ведём (решение владельца, 2026-11-22): аудит — журнал таска
+Инструменты (camelCase): `execSql`, `getDdl`, `describeTable`, `listTables`,
+`listViews`, `listRoutines` — обёртка над `DbConnection.exec` и каталогом
+`db.meta.*` библиотеки `vv-db-connection`.
+
+Лог вызовов БД не ведём (решение владельца, 2026-11-22): аудит — журнал таска
 + снапшоты.
 
 ## Модули
 
-- `config.ts` — конфиги: вендоры, каталог моделей, роли→модель+права, MCP (каталог серверов) + манифест `flowdini.yaml` (`parseManifest`/`loadManifest`/`findManifest`).
+- `config.ts` — конфиги: вендоры, каталог моделей, роли→модель+права, БД (каталог источников) + манифест `flowdini.yaml` (`parseManifest`/`loadManifest`/`findManifest`).
 - `llm.ts` — OpenAI-совместимый клиент (`chat/completions`, fetch).
 - `agent.ts` — tool-calling цикл роли.
-- `mcp.ts` — MCP-клиент к `vv-db-mcp` (stdio).
+- `db.ts` — прямой in-process клиент БД поверх `vv-db-connection` (реестр инструментов, диспетчер `call`).
 - `driver.ts` — цикл исполнения.
 - `cli.ts` — точка входа.

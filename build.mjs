@@ -10,9 +10,6 @@ if (platform !== 'linux' && platform !== 'win') {
 }
 
 const { version } = JSON.parse(readFileSync('package.json', 'utf-8'));
-const vvDbMcpVersion = JSON.parse(
-  readFileSync('node_modules/vv-db-mcp/package.json', 'utf-8'),
-).version;
 
 await esbuild.build({
   entryPoints: ['src/cli.ts'],
@@ -21,12 +18,11 @@ await esbuild.build({
   format: 'cjs',
   // oracledb — нативный, остаётся внешним: его .node-биндинги подхватывает pkg.
   // node-firebird — чистый JS (wire protocol через net.Socket, без .node), бандлится
-  // внутрь. Остальное (включая vv-db-mcp) — внутрь единого бандла.
+  // внутрь. Остальное (включая vv-db-connection) — внутрь единого бандла.
   external: ['oracledb'],
   define: {
     'import.meta.url': '__importMetaUrl',
     __FLOWDINI_VERSION__: JSON.stringify(version),
-    __VV_DB_MCP_VERSION__: JSON.stringify(vvDbMcpVersion),
   },
   banner: {
     js: `const __importMetaUrl = require('url').pathToFileURL(__filename).href;`,

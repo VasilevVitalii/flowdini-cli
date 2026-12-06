@@ -21,17 +21,26 @@ import {
   hasOpenFence,
   readLatestSnapshot,
 } from '../src/driver.js';
-import type { TFdMcpClient } from '../src/mcp.js';
+import type { TFdDbClient } from '../src/db.js';
 import { textToStructure } from 'flowdini-spec';
 
-function mockMcp(call: (tool: string, args: Record<string, unknown>) => string): TFdMcpClient {
-  return { tools: [], call: async (t, a) => call(t, a), close: async () => {} };
+// Мок прямого БД-клиента: эмулирует только db.meta.getDdl (единственное, что
+// используют makeLookup/makeGetDefinition). Остальные поля — заглушки.
+function mockDb(
+  getDdl: (args: { name: string; objectType: string; schema?: string }) =>
+    | { ok: true; result: Array<{ definition: string | null }> }
+    | { ok: false; error: unknown },
+): TFdDbClient {
+  return {
+    tools: [],
+    call: async () => JSON.stringify({ ok: false, error: { message: 'unused' } }),
+    meta: { getDdl } as unknown as TFdDbClient['meta'],
+    close: async () => {},
+  };
 }
 
-const foundDef = (def: string) => JSON.stringify({ ok: true, definitions: [{ definition: def }] });
-const notFound = (name: unknown) => {
-  throw new Error(`объект "${String(name)}" не найден`);
-};
+const foundDef = (def: string) => ({ ok: true as const, result: [{ definition: def }] });
+const notFound = { ok: true as const, result: [] as Array<{ definition: string | null }> };
 
 describe('isNotFoundError', () => {
   it('русский «не найден» — true', () => {
@@ -53,42 +62,37 @@ describe('isNotFoundError', () => {
 
 describe('makeLookup', () => {
   it('найденная процедура → exists:true, kind:procedure', async () => {
-    const mcp = mockMcp((tool, args) => {
-      expect(tool).toBe('get_definition');
+    const db = mockDb((args) => {
       if (args.objectType === 'procedure') return foundDef('CREATE PROCEDURE dbo.sp_x AS BEGIN SELECT 1 END');
-      notFound(args.name);
-      return '';
+      return notFound;
     });
-    const lookup = makeLookup(mcp, 'mssql');
+    const lookup = makeLookup(db, 'mssql');
     await expect(lookup('dbo.sp_x')).resolves.toEqual({ exists: true, kind: 'procedure' });
   });
 
-  it('объект отсутствует (все три типа not_found) → exists:false', async () => {
-    const mcp = mockMcp((_t, args) => {
-      notFound(args.name);
-      return '';
-    });
-    const lookup = makeLookup(mcp, 'mssql');
+  it('объект отсутствует (все типы not_found) → exists:false', async () => {
+    const db = mockDb(() => notFound);
+    const lookup = makeLookup(db, 'mssql');
     await expect(lookup('dbo.missing')).resolves.toEqual({ exists: false, kind: null });
   });
 
   it('сбой соединения → exists:null (не «not found»)', async () => {
-    const mcp = mockMcp(() => {
+    const db = mockDb(() => {
       throw new Error('connection refused');
     });
-    const lookup = makeLookup(mcp, 'mssql');
+    const lookup = makeLookup(db, 'mssql');
     await expect(lookup('dbo.sp_x')).resolves.toEqual({ exists: null, kind: null });
   });
-  it('ok:false в JSON — сбой, exists:null (не «объекта нет»)', async () => {
-    const mcp = mockMcp(() => JSON.stringify({ ok: false, note: 'connection lost' }));
-    const lookup = makeLookup(mcp, 'mssql');
+  it('ok:false в getDdl — сбой, exists:null (не «объекта нет»)', async () => {
+    const db = mockDb(() => ({ ok: false, error: { message: 'connection lost' } }));
+    const lookup = makeLookup(db, 'mssql');
     await expect(lookup('dbo.sp_x')).resolves.toEqual({ exists: null, kind: null });
   });
   it('трёхчастный obj-path с БД, не совпадающей с connection → exists:null с причиной (префикс не игнорируем)', async () => {
-    const mcp = mockMcp(() => {
+    const db = mockDb(() => {
       throw new Error('не должен вызываться');
     });
-    const lookup = makeLookup(mcp, 'mssql');
+    const lookup = makeLookup(db, 'mssql');
     await expect(lookup('otherdb.dbo.sp_x')).resolves.toEqual({
       exists: null,
       kind: null,
@@ -99,46 +103,42 @@ describe('makeLookup', () => {
 
 describe('makeGetDefinition', () => {
   it('возвращает определение', async () => {
-    const mcp = mockMcp((_t, args) => {
+    const db = mockDb((args) => {
       if (args.objectType === 'procedure') return foundDef('CREATE PROCEDURE dbo.sp_x AS BEGIN SELECT 1 END');
-      notFound(args.name);
-      return '';
+      return notFound;
     });
-    const get = makeGetDefinition(mcp, 'mssql');
+    const get = makeGetDefinition(db, 'mssql');
     await expect(get('dbo.sp_x')).resolves.toBe('CREATE PROCEDURE dbo.sp_x AS BEGIN SELECT 1 END');
   });
 
-  it('not_found по всем типам → бросает «не найден»', async () => {
-    const mcp = mockMcp((_t, args) => {
-      notFound(args.name);
-      return '';
-    });
-    const get = makeGetDefinition(mcp, 'mssql');
-    await expect(get('dbo.x')).rejects.toThrow('not found');
+  it('not_found по всем типам → бросает «not_found»', async () => {
+    const db = mockDb(() => notFound);
+    const get = makeGetDefinition(db, 'mssql');
+    await expect(get('dbo.x')).rejects.toThrow('not_found');
   });
 
   it('сбой соединения пробрасывается наружу', async () => {
-    const mcp = mockMcp(() => {
+    const db = mockDb(() => {
       throw new Error('connection refused');
     });
-    const get = makeGetDefinition(mcp, 'mssql');
+    const get = makeGetDefinition(db, 'mssql');
     await expect(get('dbo.x')).rejects.toThrow('connection refused');
   });
-  it('ok:false в JSON — сбой, не «объекта нет»', async () => {
-    const mcp = mockMcp(() => JSON.stringify({ ok: false }));
-    const get = makeGetDefinition(mcp, 'mssql');
+  it('ok:false в getDdl — сбой, не «объекта нет»', async () => {
+    const db = mockDb(() => ({ ok: false, error: { message: 'x' } }));
+    const get = makeGetDefinition(db, 'mssql');
     await expect(get('dbo.x')).rejects.toThrow('ok:false');
   });
   it('пустое определение — сбой, не «пустой» текст', async () => {
-    const mcp = mockMcp(() => JSON.stringify({ ok: true, definitions: [{ definition: '   ' }] }));
-    const get = makeGetDefinition(mcp, 'mssql');
+    const db = mockDb(() => ({ ok: true, result: [{ definition: '   ' }] }));
+    const get = makeGetDefinition(db, 'mssql');
     await expect(get('dbo.x')).rejects.toThrow('empty definition');
   });
   it('трёхчастный obj-path с БД, не совпадающей с connection → бросает', async () => {
-    const mcp = mockMcp(() => {
+    const db = mockDb(() => {
       throw new Error('не должен вызываться');
     });
-    const get = makeGetDefinition(mcp, 'mssql');
+    const get = makeGetDefinition(db, 'mssql');
     await expect(get('otherdb.dbo.sp_x')).rejects.toThrow('does not match connection');
   });
 });
@@ -163,7 +163,7 @@ describe('collectTaskObjects', () => {
   });
 
   it('рекурсивно находит в подпапке', async () => {
-    const sub = join(dir, 'vault');
+    const sub = join(dir, 'knowledge');
     await mkdir(sub, { recursive: true });
     await writeFile(
       join(sub, 'issue-app.md'),
@@ -207,8 +207,7 @@ describe('snapshotDefinitions', () => {
     const defs = await snapshotDefinitions(
       [obj('dbo.a')],
       async () => {
-        notFound('dbo.a');
-        return '';
+        throw new Error('объект "dbo.a" не найден');
       },
       errors,
     );
@@ -216,7 +215,7 @@ describe('snapshotDefinitions', () => {
     expect(errors).toEqual(['snapshot: dbo.a: object not in DB']);
   });
 
-  it('сбой MCP → ошибка с текстом, объект пропущен', async () => {
+  it('сбой БД → ошибка с текстом, объект пропущен', async () => {
     const errors: string[] = [];
     const defs = await snapshotDefinitions(
       [obj('dbo.a')],
@@ -505,23 +504,23 @@ describe('buildUserPrompt: accept-политика', () => {
 });
 
 describe('toolCallVerdict', () => {
-  const allowed = new Set(['execute_sql', 'get_definition']);
+  const allowed = new Set(['execSql', 'getDdl']);
 
   it('недозволенный — forbid и в обычном, и в dry-run', () => {
     expect(toolCallVerdict('drop_table', allowed, false)).toBe('forbid');
     expect(toolCallVerdict('drop_table', allowed, true)).toBe('forbid');
   });
 
-  it('execute_sql в dry-run — skip (БД не трогаем)', () => {
-    expect(toolCallVerdict('execute_sql', allowed, true)).toBe('skip');
+  it('execSql в dry-run — skip (БД не трогаем)', () => {
+    expect(toolCallVerdict('execSql', allowed, true)).toBe('skip');
   });
 
-  it('execute_sql в обычном режиме — execute', () => {
-    expect(toolCallVerdict('execute_sql', allowed, false)).toBe('execute');
+  it('execSql в обычном режиме — execute', () => {
+    expect(toolCallVerdict('execSql', allowed, false)).toBe('execute');
   });
 
   it('дозволенный read-only в dry-run — execute', () => {
-    expect(toolCallVerdict('get_definition', allowed, true)).toBe('execute');
+    expect(toolCallVerdict('getDdl', allowed, true)).toBe('execute');
   });
 });
 

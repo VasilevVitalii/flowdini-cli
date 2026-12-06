@@ -1,4 +1,4 @@
-// Драйвер цикла исполнения: nextStep → roleBrief → агент-роль (LLM + MCP) → раздел → taskCheck → снапшот.
+// Драйвер цикла исполнения: nextStep → roleBrief → агент-роль (LLM + БД) → раздел → taskCheck → снапшот.
 import { readFile, writeFile, readdir, rename, realpath } from 'node:fs/promises';
 import { join, resolve, sep } from 'node:path';
 import { textToStructure, HEADING_RE, openFence, isClosingFence } from 'flowdini-spec';
@@ -23,9 +23,9 @@ import {
 } from 'flowdini-engine';
 import type { TFdSpecConfig, TFdBudgetSpec, TFdDbLookup, TFdGetDefinition, TFdDbObject } from 'flowdini-engine';
 import type { TFdProviderRegistry, TFdModelRegistry, TFdRoleRegistry } from './config.js';
-import { resolveModel, resolveRole, roleMcpAllow } from './config.js';
+import { resolveModel, resolveRole, roleDbAllow } from './config.js';
 import { runRole } from './agent.js';
-import type { TFdMcpClient, TFdMcpTool } from './mcp.js';
+import type { TFdDbClient, TFdDbTool } from './db.js';
 
 export interface TFdRunOptions {
   taskDir: string;
@@ -33,8 +33,8 @@ export interface TFdRunOptions {
   provider: TFdProviderRegistry;
   model: TFdModelRegistry;
   role: TFdRoleRegistry;
-  mcp?: TFdMcpClient;
-  vaultRoot?: string;
+  db?: TFdDbClient;
+  knowledgeRoot?: string;
   connection?: string;
   maxSteps?: number;
   dryRun?: boolean;
@@ -167,7 +167,7 @@ export function hasOpenFence(text: string): boolean {
 // Все OBJECT-объекты таска: живут ТОЛЬКО в issue-app.md (план), а НЕ в chat.md.
 // result-app.md — отчёт о результате, не план: его OBJECT не участвуют в сверке БД
 // и в снапшотах (иначе create/edit одного obj-path конфликтуют между файлами).
-// Рекурсивный обход taskDir (vault может быть вложен); дедуп по obj-path;
+// Рекурсивный обход taskDir (knowledge может быть вложен); дедуп по obj-path;
 // обход детерминированный (сортировка по имени), snapshots/ и скрытые каталоги пропускаем.
 export async function collectTaskObjects(taskDir: string): Promise<TFdDbObject[]> {
   const seen = new Set<string>();
@@ -210,8 +210,8 @@ async function buildSystemPrompt(
   tools: string[],
   budget: TFdBudgetSpec | undefined,
   context: string[],
-  vault: string[],
-  vaultRoot: string,
+  knowledge: string[],
+  knowledgeRoot: string,
   gate: boolean,
   connection: string | null,
 ): Promise<string> {
@@ -228,7 +228,7 @@ async function buildSystemPrompt(
   // файл не молча пропускается, а останавливает ход: иначе роль работает без
   // контрактов безопасности/карты схемы, которые ей обязаны передать.
   for (const f of context) {
-    const p = resolve(vaultRoot, f);
+    const p = resolve(knowledgeRoot, f);
     const text = await readIfExists(p);
     if (text === null) {
       throw new Error(`SPEC context "${f}" is unreadable (${p}): required minimum context for role ${role} is unavailable`);
@@ -239,14 +239,14 @@ async function buildSystemPrompt(
     lines.push('```');
     lines.push('');
   }
-  // fd-vault (пользовательский ввод из ISSUE) — не выпускаем за vaultRoot (path traversal, симлинки).
-  const vaultReal = await realpath(vaultRoot).catch(() => null);
-  for (const f of vault) {
-    const p = resolve(vaultRoot, f);
-    if (vaultReal === null) continue; // vaultRoot не резолвится — vault недоступен, файл не читаем (fail-closed)
+  // fd-knowledge (пользовательский ввод из ISSUE) — не выпускаем за knowledgeRoot (path traversal, симлинки).
+  const knowledgeReal = await realpath(knowledgeRoot).catch(() => null);
+  for (const f of knowledge) {
+    const p = resolve(knowledgeRoot, f);
+    if (knowledgeReal === null) continue; // knowledgeRoot не резолвится — knowledge недоступен, файл не читаем (fail-closed)
     const rp = await realpath(p).catch(() => null);
     if (rp === null) continue; // файла нет
-    if (rp !== vaultReal && !rp.startsWith(vaultReal + sep)) continue; // вне vault
+    if (rp !== knowledgeReal && !rp.startsWith(knowledgeReal + sep)) continue; // вне knowledge
     const text = await readIfExists(rp);
     if (text !== null) {
       lines.push(`Контекст из «${f}»:`);
@@ -267,15 +267,15 @@ async function buildSystemPrompt(
   }
   lines.push('');
   if (connection !== null) {
-    lines.push(`Подключение к БД — «${connection}»: передавай его в аргумент \`connection\` каждого инструмента БД (execute_sql / get_definition / …).`);
+    lines.push(`Подключение к БД — «${connection}» (in-process; аргумент \`connection\` в инструменты не передаётся).`);
   }
-  // Права роли — производные от allowlist инструментов (fd.mcp.yaml), а не отдельного
-  // конфига: execute_sql теперь без ограничений, поэтому граница «что роли можно»
+  // Права роли — производные от allowlist инструментов (fd.db.yaml), а не отдельного
+  // конфига: execSql теперь без ограничений, поэтому граница «что роли можно»
   // держится этой инструкцией, а не техническим фильтром.
-  if (tools.includes('execute_sql')) {
+  if (tools.includes('execSql')) {
     lines.push('Тебе можно править только процедуры, функции и представления (PROC/FUNC/VIEW). DDL таблиц и изменения данных — не трогать.');
   } else {
-    lines.push('Доступ к БД — только чтение (get_definition / describe_table / list_*). Не изменяй объекты БД.');
+    lines.push('Доступ к БД — только чтение (getDdl / describeTable / listTables / listViews / listRoutines). Не изменяй объекты БД.');
   }
   return lines.join('\n');
 }
@@ -540,7 +540,7 @@ export function buildUserPrompt(
 
 export function isNotFoundError(e: unknown): boolean {
   const msg = String((e as Error)?.message ?? e);
-  // Только маркеры «объекта нет» сервера vv-db-mcp (`[not_found] … не найден`).
+  // Только маркер not_found из makeGetDefinition (объект отсутствует).
   // Широкие «not found»/«does not exist» ловили бы «database … does not exist» и
   // «connection not found», выдавая сбой подключения за отсутствие объекта.
   return /not_found|не найден/i.test(msg);
@@ -560,40 +560,30 @@ function splitObjPath(objPath: string): { name: string; schema: string | undefin
   };
 }
 
-/** Один вызов `get_definition` по одному objectType.
+/** Один вызов `getDdl` по одному objectType.
  * `notfound` — ok:true с пустым definitions (не этот тип) или not_found;
  * `okfalse` — ok:false/нет ok (сбой JSON, не «объекта нет»);
  * `{ definitions }` — найден. Сбой сети/прав пробрасывается. */
 type TProbe = 'notfound' | 'okfalse' | { definitions: Array<{ definition?: string }> };
 
 async function probeDefinition(
-  mcp: TFdMcpClient,
-  connection: string,
+  db: TFdDbClient,
   name: string,
   schema: string | undefined,
   kind: string,
 ): Promise<TProbe> {
-  let text: string;
-  try {
-    text = await mcp.call('get_definition', {
-      connection,
-      name,
-      objectType: kind,
-      ...(schema !== undefined ? { schema } : {}),
-    });
-  } catch (e) {
-    if (isNotFoundError(e)) return 'notfound';
-    throw e;
-  }
-  const parsed = JSON.parse(text) as { ok?: boolean; definitions?: Array<{ definition?: string }> };
-  if (parsed.ok !== true) return 'okfalse';
-  // `ok:true` без массива `definitions` — нарушение протокола, а не «объекта нет».
-  if (!Array.isArray(parsed.definitions)) return 'okfalse';
-  if (parsed.definitions.length === 0) return 'notfound';
-  return { definitions: parsed.definitions };
+  const res = await db.meta.getDdl({
+    name,
+    objectType: kind as 'view' | 'procedure' | 'function' | 'trigger',
+    ...(schema !== undefined ? { schema } : {}),
+  });
+  if (!res.ok) return 'okfalse';
+  // `ok:true` с пустым result — объект этого типа не найден.
+  if (res.result.length === 0) return 'notfound';
+  return { definitions: res.result.map((d: { definition: string | null }) => ({ definition: d.definition ?? undefined })) };
 }
 
-export function makeLookup(mcp: TFdMcpClient, connection: string): TFdDbLookup {
+export function makeLookup(db: TFdDbClient, connection: string): TFdDbLookup {
   return async (objPath: string) => {
     const { name, schema, dbPrefix } = splitObjPath(objPath);
     if (dbPrefix !== undefined && dbPrefix !== connection) {
@@ -602,7 +592,7 @@ export function makeLookup(mcp: TFdMcpClient, connection: string): TFdDbLookup {
     for (const kind of DB_KINDS) {
       let probe: TProbe;
       try {
-        probe = await probeDefinition(mcp, connection, name, schema, kind);
+        probe = await probeDefinition(db, name, schema, kind);
       } catch {
         return { exists: null, kind: null }; // сбой соединения/доступа
       }
@@ -614,31 +604,31 @@ export function makeLookup(mcp: TFdMcpClient, connection: string): TFdDbLookup {
   };
 }
 
-export function makeGetDefinition(mcp: TFdMcpClient, connection: string): TFdGetDefinition {
+export function makeGetDefinition(db: TFdDbClient, connection: string): TFdGetDefinition {
   return async (objPath: string) => {
     const { name, schema, dbPrefix } = splitObjPath(objPath);
     if (dbPrefix !== undefined && dbPrefix !== connection) {
       throw new Error(`obj-path ${objPath}: database "${dbPrefix}" does not match connection "${connection}"`);
     }
     for (const kind of DB_KINDS) {
-      const probe = await probeDefinition(mcp, connection, name, schema, kind);
+      const probe = await probeDefinition(db, name, schema, kind);
       if (probe === 'notfound') continue;
       if (probe === 'okfalse') {
-        throw new Error(`get_definition: ${objPath}: ok:false (failure, not "not found")`);
+        throw new Error(`getDdl: ${objPath}: ok:false (failure, not "not found")`);
       }
       const definition = probe.definitions[0].definition;
       if (definition === undefined || definition.trim() === '') {
-        throw new Error(`get_definition: ${objPath}: empty definition`);
+        throw new Error(`getDdl: ${objPath}: empty definition`);
       }
       return definition;
     }
-    throw new Error(`object ${objPath} not found (neither procedure/function/view)`);
+    throw new Error(`object ${objPath} not_found (neither procedure/function/view)`);
   };
 }
 
 /** Снять определения для снапшота через движок (`collectSnapshot` с onError):
- * объект отсутствует → «объекта нет в БД»; сбой MCP → отдельная ошибка с текстом.
- * Прогон не роняем. Различение not_found/сбой — по контракту vv-db-mcp. */
+ * объект отсутствует → «объекта нет в БД»; сбой БД → отдельная ошибка с текстом.
+ * Прогон не роняем. Различение not_found/сбой — по маркеру not_found. */
 export function snapshotDefinitions(
   objects: TFdDbObject[],
   getDefinition: TFdGetDefinition,
@@ -655,17 +645,17 @@ export function snapshotDefinitions(
   });
 }
 
-function roleTools(names: string[], role: string, mcp?: TFdMcpClient): TFdMcpTool[] | undefined {
+function roleTools(names: string[], role: string, db?: TFdDbClient): TFdDbTool[] | undefined {
   if (names.length === 0) return undefined;
-  if (mcp === undefined) {
-    throw new Error(`role ${role} requires tools ${names.join(', ')}, but no MCP client is set`);
+  if (db === undefined) {
+    throw new Error(`role ${role} requires tools ${names.join(', ')}, but no DB client is set`);
   }
-  const available = new Set(mcp.tools.map((t) => t.name));
+  const available = new Set(db.tools.map((t) => t.name));
   const missing = names.filter((n) => !available.has(n));
   if (missing.length > 0) {
-    throw new Error(`role ${role}: tools unavailable from MCP: ${missing.join(', ')}`);
+    throw new Error(`role ${role}: tools unavailable from DB: ${missing.join(', ')}`);
   }
-  return mcp.tools.filter((t) => names.includes(t.name));
+  return db.tools.filter((t) => names.includes(t.name));
 }
 
 /**
@@ -678,11 +668,11 @@ export function toolCallVerdict(
   dryRun: boolean,
 ): 'execute' | 'skip' | 'forbid' {
   if (!allowed.has(name)) return 'forbid';
-  if (dryRun && name === 'execute_sql') return 'skip';
+  if (dryRun && name === 'execSql') return 'skip';
   return 'execute';
 }
 
-/** По завершении таска (DONE) собрать заметки-кандидаты в vault (человек мержит руками). */
+/** По завершении таска (DONE) собрать заметки-кандидаты в knowledge (человек мержит руками). */
 async function generateKnowledgeCandidates(
   roleCfg: TFdRoleRegistry,
   providerCfg: TFdProviderRegistry,
@@ -696,7 +686,7 @@ async function generateKnowledgeCandidates(
   if (provider === null) return;
   const system = [
     'Ты — AI.ANALYST в методологии flowdini.',
-    'По журналу таска собери заметки-кандидаты для долгосрочной базы знаний (vault): факты, решения, тонкости домена и причины решений, которые стоит сохранить отдельно от кода.',
+    'По журналу таска собери заметки-кандидаты для долгосрочной базы знаний (knowledge): факты, решения, тонкости домена и причины решений, которые стоит сохранить отдельно от кода.',
     'Формат: каждая заметка — заголовок `## {тема}` и 1–4 строки текста. Без вступлений. Если сохранять нечего — верни ровно `(пусто)`.',
   ].join('\n');
   const user = `Журнал таска (chat.md):\n---\n${journal}\n---`;
@@ -710,7 +700,7 @@ async function generateKnowledgeCandidates(
 
 export async function run(opts: TFdRunOptions): Promise<TFdRunResult> {
   const chatPath = join(opts.taskDir, CHAT_FILE);
-  const vaultRoot = opts.vaultRoot ?? opts.taskDir;
+  const knowledgeRoot = opts.knowledgeRoot ?? opts.taskDir;
   const connection = opts.connection ?? 'mssql';
   const maxSteps = opts.maxSteps ?? 20;
   // `run()` — публичный API: лимит шагов обязан быть целым >= 1, иначе цикл ведёт
@@ -728,7 +718,7 @@ export async function run(opts: TFdRunOptions): Promise<TFdRunResult> {
   // журнала (объектная часть issue-app.md и структура chat.md проверяются до агента).
   let initialErrs: Array<{ relativeFileName: string; error: string }>;
   try {
-    initialErrs = await taskCheck(opts.taskDir, { exclude: ['issue-draft.md', 'issue-dom.md', 'knowledge-candidates.md'], vaultRoot });
+    initialErrs = await taskCheck(opts.taskDir, { exclude: ['issue-draft.md', 'issue-dom.md', 'knowledge-candidates.md'], knowledgeRoot });
   } catch (e) {
     initialErrs = [{ relativeFileName: CHAT_FILE, error: `taskCheck failed: ${String((e as Error)?.message ?? e)}` }];
   }
@@ -781,7 +771,7 @@ export async function run(opts: TFdRunOptions): Promise<TFdRunResult> {
       break;
     }
     const model = roleEntry.model;
-    const allowNames = roleMcpAllow(roleEntry);
+    const allowNames = roleDbAllow(roleEntry);
     const provider = resolveModel(opts.provider, opts.model, model);
     if (provider === null) {
       result.errors.push(`role ${role}: model ${model} is not bound to any provider`);
@@ -790,7 +780,7 @@ export async function run(opts: TFdRunOptions): Promise<TFdRunResult> {
     const gate = step.section === 'REVIEW' && gateDue(content, opts.spec);
     let system: string;
     try {
-      system = await buildSystemPrompt(role, model, allowNames, brief.budget, brief.context, brief.vault, vaultRoot, gate, opts.mcp !== undefined ? connection : null);
+      system = await buildSystemPrompt(role, model, allowNames, brief.budget, brief.context, brief.knowledge, knowledgeRoot, gate, opts.db !== undefined ? connection : null);
     } catch (e) {
       result.errors.push(String((e as Error)?.message ?? e));
       break;
@@ -829,9 +819,9 @@ export async function run(opts: TFdRunOptions): Promise<TFdRunResult> {
       snapshotText: snapshotText ?? undefined,
       reviewAddrs: step.section === 'REVIEW' ? reviewAddrs : undefined,
     });
-    let tools: TFdMcpTool[] | undefined;
+    let tools: TFdDbTool[] | undefined;
     try {
-      tools = roleTools(allowNames, role, opts.mcp);
+      tools = roleTools(allowNames, role, opts.db);
     } catch (e) {
       result.errors.push(String((e as Error)?.message ?? e));
       break;
@@ -840,9 +830,9 @@ export async function run(opts: TFdRunOptions): Promise<TFdRunResult> {
     // budget.maxTurns (SPEC) — лимит tool-calling ходов на шаг роли; иначе 8 (по умолчанию).
     const budgetTurns = brief.budget?.maxTurns;
     const maxTurns = typeof budgetTurns === 'number' && Number.isInteger(budgetTurns) && budgetTurns >= 1 ? budgetTurns : undefined;
-    const callTool = opts.mcp !== undefined
+    const callTool = opts.db !== undefined
       ? async (n: string, a: Record<string, unknown>) => {
-          // Защита: агент может вызвать только инструменты своей роли (fd.mcp.yaml allow).
+          // Защита: агент может вызвать только инструменты своей роли (fd.db.yaml allow).
           const verdict = toolCallVerdict(n, allowedTools, opts.dryRun === true);
           if (verdict === 'forbid') {
             if (opts.dryRun) {
@@ -858,19 +848,19 @@ export async function run(opts: TFdRunOptions): Promise<TFdRunResult> {
           if (verdict === 'skip') {
             return JSON.stringify({ ok: true, skipped: true, note: 'dry-run: DB unchanged' });
           }
-          return opts.mcp!.call(n, a);
+          return opts.db!.call(n, a);
         }
       : undefined;
 
     // Пре-проверка плана кодера (OBJECT в issue-app.md): create ⇒ объекта ещё нет,
     // edit ⇒ есть, тип в БД совпадает. Только при ПЕРВОМ входе кодера (в журнале ещё
     // нет CODE): после CODE объекты уже созданы, повторная сверка даст ложное «already exists».
-    if (step.section === 'CODE' && opts.mcp !== undefined) {
+    if (step.section === 'CODE' && opts.db !== undefined) {
       if (!level1List(content).some((l) => l.title === 'CODE')) {
         const plan = await collectTaskObjects(opts.taskDir);
         // Сначала сверка плана с БД: провал — стоп, ничего не пишем (в т.ч. baseline),
         // чтобы после исправления плана baseline переснялся по-новому.
-        const valErrs = await validateDbObject(plan, makeLookup(opts.mcp, connection));
+        const valErrs = await validateDbObject(plan, makeLookup(opts.db, connection));
         if (valErrs.length > 0) {
           result.errors.push(...valErrs.map((e) => `${e.objPath}: ${e.error}`));
           break;
@@ -886,11 +876,11 @@ export async function run(opts: TFdRunOptions): Promise<TFdRunResult> {
             const baselineErrors: string[] = [];
             const existing: TFdDbObject[] = [];
             for (const o of plan) {
-              const l = await makeLookup(opts.mcp, connection)(o.objPath);
+              const l = await makeLookup(opts.db, connection)(o.objPath);
               if (l.exists === true) existing.push(o);
               else if (l.exists === null) baselineErrors.push(`baseline: cannot verify ${o.objPath}`);
             }
-            const defs = await snapshotDefinitions(existing, makeGetDefinition(opts.mcp, connection), baselineErrors);
+            const defs = await snapshotDefinitions(existing, makeGetDefinition(opts.db, connection), baselineErrors);
             if (baselineErrors.length > 0) {
               result.errors.push(...baselineErrors);
               break;
@@ -1005,7 +995,7 @@ export async function run(opts: TFdRunOptions): Promise<TFdRunResult> {
       try {
         errs = await taskCheck(opts.taskDir, {
           exclude: ['issue-draft.md', 'issue-dom.md', 'knowledge-candidates.md'],
-          vaultRoot,
+          knowledgeRoot,
           override: { fileName: CHAT_FILE, text: candidate },
         });
       } catch (e) {
@@ -1044,9 +1034,9 @@ export async function run(opts: TFdRunOptions): Promise<TFdRunResult> {
     // F5: при неполном наборе определений манифест НЕ пишем и прогон стопим — иначе
     // частичный снимок следующий запуск сочтёт готовым и не доснимет.
     if (step.section === 'CODE' || step.section === 'FIX') {
-      if (opts.mcp !== undefined) {
+      if (opts.db !== undefined) {
         const snapErrors: string[] = [];
-        const defs = await snapshotDefinitions(await collectTaskObjects(opts.taskDir), makeGetDefinition(opts.mcp, connection), snapErrors);
+        const defs = await snapshotDefinitions(await collectTaskObjects(opts.taskDir), makeGetDefinition(opts.db, connection), snapErrors);
         if (snapErrors.length > 0) {
           result.errors.push(...snapErrors);
           break;
@@ -1059,7 +1049,7 @@ export async function run(opts: TFdRunOptions): Promise<TFdRunResult> {
   if (result.errors.length === 0 && result.stoppedFor === null && result.steps >= maxSteps && nextStep(content) !== null) {
     result.hitMaxSteps = true;
   }
-  // Завершённый таск (последний L1 — DONE) → кандидаты в vault. Генерация только один
+  // Завершённый таск (последний L1 — DONE) → кандидаты в knowledge. Генерация только один
   // раз (если файла ещё нет); ошибка генерации не роняет прогон.
   const l1s = level1List(content);
   if (!opts.dryRun && l1s.length > 0 && l1s[l1s.length - 1].title === 'DONE') {

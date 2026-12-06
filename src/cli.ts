@@ -3,15 +3,15 @@
 import { existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { readSpec, validateSpec } from 'flowdini-engine';
-import { loadProviderConfig, loadModelConfig, loadRoleConfig, loadMcpConfig, loadManifest, findManifest, validateModelConfig, validateMcpConfig } from './config.js';
-import { BUILTIN_MCP } from './mcp.js';
-import type { TFdMcpClient } from './mcp.js';
+import { loadProviderConfig, loadModelConfig, loadRoleConfig, loadDbConfig, loadManifest, findManifest, validateModelConfig, validateDbConfig } from './config.js';
+import { openDb } from './db.js';
+import type { TFdDbClient } from './db.js';
 import { run } from './driver.js';
 import { VERSION } from './version.js';
 
 function usage(): string {
   return `flowdini — database-first software development: AI roles write a markdown
-task journal and build database objects via a built-in MCP server.
+task journal and build database objects via a built-in DB source.
 
 Usage:
   flowdini run <taskDir|task name> [flags]
@@ -23,19 +23,19 @@ overrides the manifest; without a manifest, ./fd.*.yaml defaults are used.
 task-dir (task root), the value is treated as a task name inside it.
 
 Flags:
-  --spec-conf <path>     SPEC file (fd.spec.yaml); default from manifest, else ./fd.spec.yaml
-  --provider-conf <path> LLM vendors (fd.provider.yaml); default from manifest, else ./fd.provider.yaml
-  --model-conf <path>    model catalog (fd.model.yaml); default from manifest, else ./fd.model.yaml
-  --role-conf <path>     roles -> models + MCP permissions (fd.role.yaml); default from manifest, else ./fd.role.yaml
-  --mcp-conf <path>      built-in MCP server catalog (fd.mcp.yaml); default from manifest, else ./fd.mcp.yaml
-  --vault-dir <path>     vault root for context/fd-vault; default from manifest, else taskDir
-  --max-steps <n>        step limit per run; default 20
-  --dry-run              do not write to the journal (print the section to stdout)
+  --spec-conf <path>      SPEC file (fd.spec.yaml); default from manifest, else ./fd.spec.yaml
+  --provider-conf <path>  LLM vendors (fd.provider.yaml); default from manifest, else ./fd.provider.yaml
+  --model-conf <path>     model catalog (fd.model.yaml); default from manifest, else ./fd.model.yaml
+  --role-conf <path>      roles -> models + DB permissions (fd.role.yaml); default from manifest, else ./fd.role.yaml
+  --db-conf <path>        built-in DB catalog (fd.db.yaml); default from manifest, else ./fd.db.yaml
+  --knowledge-dir <path>  knowledge root for context/fd-knowledge; default from manifest, else taskDir
+  --max-steps <n>         step limit per run; default 20
+  --dry-run               do not write to the journal (print the section to stdout)
 `;
 }
 
 const VALUE_FLAGS = new Set([
-  '--spec-conf', '--provider-conf', '--model-conf', '--role-conf', '--mcp-conf', '--vault-dir', '--max-steps',
+  '--spec-conf', '--provider-conf', '--model-conf', '--role-conf', '--db-conf', '--knowledge-dir', '--max-steps',
 ]);
 const BOOL_FLAGS = new Set(['--dry-run']);
 
@@ -59,11 +59,6 @@ function flags(argv: string[]): Record<string, string> {
 
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
-  if (argv[0] === '--mcp-serve') {
-    const { serve } = await import('vv-db-mcp');
-    await serve(argv.slice(1));
-    return;
-  }
   if (argv.length === 0) {
     process.stdout.write(`flowdini v${VERSION}\n\n${usage()}`);
     process.exit(0);
@@ -93,8 +88,8 @@ async function main(): Promise<void> {
   const providerPath = f['--provider-conf'] ?? (manifest ? resolve(manifestBase, manifest.providerConf) : 'fd.provider.yaml');
   const modelPath = f['--model-conf'] ?? (manifest ? resolve(manifestBase, manifest.modelConf) : 'fd.model.yaml');
   const rolePath = f['--role-conf'] ?? (manifest ? resolve(manifestBase, manifest.roleConf) : 'fd.role.yaml');
-  const mcpPath = f['--mcp-conf'] ?? (manifest ? resolve(manifestBase, manifest.mcpConf) : 'fd.mcp.yaml');
-  const vaultRoot = f['--vault-dir'] ?? (manifest?.vaultDir !== undefined ? resolve(manifestBase, manifest.vaultDir) : undefined);
+  const dbPath = f['--db-conf'] ?? (manifest ? resolve(manifestBase, manifest.dbConf) : 'fd.db.yaml');
+  const knowledgeRoot = f['--knowledge-dir'] ?? (manifest?.knowledgeDir !== undefined ? resolve(manifestBase, manifest.knowledgeDir) : undefined);
 
   const spec = await readSpec(specPath);
   const specErrors = validateSpec(spec);
@@ -112,15 +107,15 @@ async function main(): Promise<void> {
     process.exit(1);
   }
   const role = loadRoleConfig(rolePath);
-  const mcpCfg = loadMcpConfig(mcpPath);
-  const mcpErrors = validateMcpConfig(mcpCfg, role);
-  if (mcpErrors.length > 0) {
-    process.stderr.write('MCP config errors (fd.mcp.yaml / fd.role.yaml):\n');
-    for (const e of mcpErrors) process.stderr.write(`  - ${e.name}: ${e.error}\n`);
+  const dbCfg = loadDbConfig(dbPath);
+  const dbErrors = validateDbConfig(dbCfg, role);
+  if (dbErrors.length > 0) {
+    process.stderr.write('DB config errors (fd.db.yaml / fd.role.yaml):\n');
+    for (const e of dbErrors) process.stderr.write(`  - ${e.name}: ${e.error}\n`);
     process.exit(1);
   }
 
-  // Проверка флагов до подъёма MCP: не плодим дочерний процесс при невалидном --max-steps.
+  // Проверка флагов до открытия БД: не тратим ресурсы при невалидном --max-steps.
   let maxSteps = 20;
   if (f['--max-steps'] !== undefined) {
     const n = Number(f['--max-steps']);
@@ -131,21 +126,20 @@ async function main(): Promise<void> {
     maxSteps = n;
   }
 
-  // Встроенные MCP-серверы из каталога fd.mcp.yaml: алиас обязан быть встроенным
-  // (fail-closed). `config` — путь к конфигу сервера (.connect.json): абсолютный
-  // или относительный к каталогу fd.mcp.yaml; `connection` — имя соединения внутри
-  // этого конфига. Сейчас встроенный сервер один — один клиент.
-  let mcp: TFdMcpClient | undefined;
+  // Источники БД из каталога fd.db.yaml: алиас обязан быть встроенным (fail-closed).
+  // `config-dir` — путь к конфигу (.connect.json): абсолютный или относительный к
+  // каталогу fd.db.yaml; `connection` — имя соединения внутри этого конфига.
+  // Сейчас встроенный источник один (`database`) — один клиент.
+  let db: TFdDbClient | undefined;
   let connection: string | undefined;
-  const mcpDir = dirname(resolve(mcpPath));
-  for (const [alias, server] of Object.entries(mcpCfg.mcp)) {
-    const spawn = BUILTIN_MCP[alias];
-    if (spawn === undefined) {
-      process.stderr.write(`unknown built-in MCP server "${alias}" (known: ${Object.keys(BUILTIN_MCP).join(', ')})\n`);
+  const dbDir = dirname(resolve(dbPath));
+  for (const [alias, server] of Object.entries(dbCfg.db)) {
+    if (alias !== 'database') {
+      process.stderr.write(`unknown built-in DB source "${alias}" (known: database)\n`);
       process.exit(1);
     }
     if (server.configDir === undefined) continue; // объявлен в каталоге, но не подключён
-    mcp = await spawn(resolve(mcpDir, server.configDir));
+    db = await openDb(resolve(dbDir, server.configDir), server.connection);
     connection = server.connection;
   }
 
@@ -157,8 +151,8 @@ async function main(): Promise<void> {
       provider,
       model,
       role,
-      mcp,
-      vaultRoot,
+      db,
+      knowledgeRoot,
       connection,
       maxSteps,
       dryRun,
@@ -200,7 +194,7 @@ async function main(): Promise<void> {
       console.log('no open AI arcs (DONE or blocked)');
     }
   } finally {
-    if (mcp !== undefined) await mcp.close();
+    if (db !== undefined) await db.close();
   }
 }
 
