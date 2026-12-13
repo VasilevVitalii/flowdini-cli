@@ -39,12 +39,14 @@
     "node": ">=18"
   },
   "dependencies": {
+    "fflate": "^0.8.4",
     "flowdini-engine": "^0.3.0",
     "flowdini-spec": "^0.6.0",
     "mssql": "^12.5.0",
     "node-firebird": "2.19.1",
     "pg": "^8.20.0",
     "vv-db-connection": "^2.8.5",
+    "xlsx": "^0.18.5",
     "yaml": "^2.9.1"
   },
   "devDependencies": {

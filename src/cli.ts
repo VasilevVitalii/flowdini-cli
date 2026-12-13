@@ -18,18 +18,18 @@ Usage:
 
 Config paths are taken from the flowdini.yaml manifest (searched upward from
 cwd/taskDir; relative paths are relative to the manifest directory). A CLI flag
-overrides the manifest; without a manifest, ./fd.*.yaml defaults are used.
+overrides the manifest; without a manifest, ./fd.*.yaml next to the binary are used.
 <taskDir> is a path to a task; if no such path exists and the manifest sets
 task-dir (task root), the value is treated as a task name inside it.
 
 Flags:
-  --spec-conf <path>      SPEC file (fd.spec.yaml); default from manifest, else ./fd.spec.yaml
-  --provider-conf <path>  LLM vendors (fd.provider.yaml); default from manifest, else ./fd.provider.yaml
-  --model-conf <path>     model catalog (fd.model.yaml); default from manifest, else ./fd.model.yaml
-  --role-conf <path>      roles -> models + DB permissions (fd.role.yaml); default from manifest, else ./fd.role.yaml
-  --db-conf <path>        built-in DB catalog (fd.db.yaml); default from manifest, else ./fd.db.yaml
-  --knowledge-dir <path>  knowledge root for context/fd-knowledge; default from manifest, else taskDir
-  --max-steps <n>         step limit per run; default 20
+  --spec-conf <path>      SPEC file (fd.spec.yaml); manifest wins, else ./fd.spec.yaml next to the binary
+  --provider-conf <path>  LLM vendors (fd.provider.yaml); manifest wins, else ./fd.provider.yaml next to the binary
+  --model-conf <path>     model catalog (fd.model.yaml); manifest wins, else ./fd.model.yaml next to the binary
+  --role-conf <path>      roles -> models + DB permissions (fd.role.yaml); manifest wins, else ./fd.role.yaml next to the binary
+  --db-conf <path>        built-in DB catalog (fd.db.yaml); manifest wins, else ./fd.db.yaml next to the binary
+  --knowledge-dir <path>  knowledge root for context/fd-knowledge; manifest wins, else ./knowledge next to the binary
+  --max-steps <n>         step limit per run; default 1 (one step per run)
   --dry-run               do not write to the journal (print the section to stdout)
 `;
 }
@@ -76,6 +76,9 @@ async function main(): Promise<void> {
   const manifestPath = findManifest(process.cwd()) ?? findManifest(resolve(taskArg));
   const manifest = manifestPath !== null ? loadManifest(manifestPath) : undefined;
   const manifestBase = manifestPath !== null ? dirname(manifestPath) : process.cwd();
+  // Fallback без манифеста — каталог самого бинарника (или скрипта при node-запуске),
+  // а не cwd: конфиги лежат рядом с исполняемым файлом.
+  const binDir = dirname(resolve(process.argv[1]));
 
   // Задача: полный путь (абсолютный или от cwd) работает как раньше; иначе `<taskDir>`
   // — имя задачи, резолвится внутри корня задач из манифеста (`task-dir`).
@@ -84,12 +87,12 @@ async function main(): Promise<void> {
     if (!existsSync(direct)) taskArg = resolve(manifestBase, manifest.taskDir, taskArg);
   }
 
-  const specPath = f['--spec-conf'] ?? (manifest ? resolve(manifestBase, manifest.specConf) : 'fd.spec.yaml');
-  const providerPath = f['--provider-conf'] ?? (manifest ? resolve(manifestBase, manifest.providerConf) : 'fd.provider.yaml');
-  const modelPath = f['--model-conf'] ?? (manifest ? resolve(manifestBase, manifest.modelConf) : 'fd.model.yaml');
-  const rolePath = f['--role-conf'] ?? (manifest ? resolve(manifestBase, manifest.roleConf) : 'fd.role.yaml');
-  const dbPath = f['--db-conf'] ?? (manifest ? resolve(manifestBase, manifest.dbConf) : 'fd.db.yaml');
-  const knowledgeRoot = f['--knowledge-dir'] ?? (manifest?.knowledgeDir !== undefined ? resolve(manifestBase, manifest.knowledgeDir) : undefined);
+  const specPath = f['--spec-conf'] ?? (manifest ? resolve(manifestBase, manifest.specConf) : resolve(binDir, 'fd.spec.yaml'));
+  const providerPath = f['--provider-conf'] ?? (manifest ? resolve(manifestBase, manifest.providerConf) : resolve(binDir, 'fd.provider.yaml'));
+  const modelPath = f['--model-conf'] ?? (manifest ? resolve(manifestBase, manifest.modelConf) : resolve(binDir, 'fd.model.yaml'));
+  const rolePath = f['--role-conf'] ?? (manifest ? resolve(manifestBase, manifest.roleConf) : resolve(binDir, 'fd.role.yaml'));
+  const dbPath = f['--db-conf'] ?? (manifest ? resolve(manifestBase, manifest.dbConf) : resolve(binDir, 'fd.db.yaml'));
+  const knowledgeRoot = f['--knowledge-dir'] ?? (manifest?.knowledgeDir !== undefined ? resolve(manifestBase, manifest.knowledgeDir) : resolve(binDir, 'knowledge'));
 
   const spec = await readSpec(specPath);
   const specErrors = validateSpec(spec);
@@ -108,7 +111,7 @@ async function main(): Promise<void> {
   }
   const role = loadRoleConfig(rolePath);
   const dbCfg = loadDbConfig(dbPath);
-  const dbErrors = validateDbConfig(dbCfg, role);
+  const dbErrors = validateDbConfig(role);
   if (dbErrors.length > 0) {
     process.stderr.write('DB config errors (fd.db.yaml / fd.role.yaml):\n');
     for (const e of dbErrors) process.stderr.write(`  - ${e.name}: ${e.error}\n`);
@@ -116,7 +119,7 @@ async function main(): Promise<void> {
   }
 
   // Проверка флагов до открытия БД: не тратим ресурсы при невалидном --max-steps.
-  let maxSteps = 20;
+  let maxSteps = 1;
   if (f['--max-steps'] !== undefined) {
     const n = Number(f['--max-steps']);
     if (!Number.isInteger(n) || n < 1) {
@@ -126,21 +129,19 @@ async function main(): Promise<void> {
     maxSteps = n;
   }
 
-  // Источники БД из каталога fd.db.yaml: алиас обязан быть встроенным (fail-closed).
-  // `config-dir` — путь к конфигу (.connect.json): абсолютный или относительный к
-  // каталогу fd.db.yaml; `connection` — имя соединения внутри этого конфига.
-  // Сейчас встроенный источник один (`database`) — один клиент.
+  // Источник БД из fd.db.yaml: ключ обязан быть `connection` (fail-closed).
+  // Настройки коннекта — прямо в fd.db.yaml (kind/host/port/login/password/base/service);
+  // маппинг в TConnectionParam делает config.ts. `connection` (в opts, для obj-path)
+  // = имя БД (base/service) — НЕ путать с ключом `db.connection` в yaml.
   let db: TFdDbClient | undefined;
   let connection: string | undefined;
-  const dbDir = dirname(resolve(dbPath));
   for (const [alias, server] of Object.entries(dbCfg.db)) {
-    if (alias !== 'database') {
-      process.stderr.write(`unknown built-in DB source "${alias}" (known: database)\n`);
+    if (alias !== 'connection') {
+      process.stderr.write(`unknown built-in DB source "${alias}" (known: connection)\n`);
       process.exit(1);
     }
-    if (server.configDir === undefined) continue; // объявлен в каталоге, но не подключён
-    db = await openDb(resolve(dbDir, server.configDir), server.connection);
-    connection = server.connection;
+    db = await openDb(server.param);
+    connection = server.name;
   }
 
   const dryRun = f['--dry-run'] === 'true';

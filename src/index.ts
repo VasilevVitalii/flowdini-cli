@@ -15,6 +15,7 @@ export {
   resolveModel,
   resolveRole,
   roleDbAllow,
+  DB_TOOLS,
 } from './config.js';
 export type {
   TFdProviderConfig,
@@ -22,7 +23,7 @@ export type {
   TFdModelEntry,
   TFdModelRegistry,
   TFdRoleEntry,
-  TFdRoleDbAllow,
+  TFdRoleDb,
   TFdRoleRegistry,
   TFdDbServer,
   TFdDbConfig,
@@ -35,5 +36,7 @@ export { runRole } from './agent.js';
 export type { TFdRunRoleOpts } from './agent.js';
 export { openDb } from './db.js';
 export type { TFdDbClient, TFdDbTool } from './db.js';
+export { KnowledgeService } from './knowledge.js';
+export type { TFdKnowledgeHit, TFdKnowledgeTool } from './knowledge.js';
 export { run } from './driver.js';
 export type { TFdRunOptions, TFdRunResult } from './driver.js';

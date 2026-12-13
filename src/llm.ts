@@ -18,6 +18,15 @@ export interface TFdTool {
   inputSchema: Record<string, unknown>;
 }
 
+/** Usage из ответа провайдера (токены + готовая стоимость RouterAI в ₽). */
+export interface TFdUsage {
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  prompt_cache_hit_tokens?: number;
+  prompt_cache_miss_tokens?: number;
+  cost?: number;
+}
+
 export async function chat(
   baseUrl: string,
   apiKey: string,
@@ -25,6 +34,7 @@ export async function chat(
   messages: TFdChatMessage[],
   tools?: TFdTool[],
   timeoutMs = 180_000,
+  onUsage?: (usage: TFdUsage | undefined, model: string, baseUrl: string) => void,
 ): Promise<TFdChatMessage> {
   const body: Record<string, unknown> = { model, messages };
   if (tools !== undefined && tools.length > 0) {
@@ -48,7 +58,13 @@ export async function chat(
       message?: { role?: string; content?: string | null; tool_calls?: TFdToolCall[] };
       finish_reason?: string | null;
     }[];
+    usage?: TFdUsage;
   };
+  // Учёт расхода срабатывает до валидаций ответа: вызов уже оплачен, даже если
+  // ответ дальше признан битым (truncated и т.п.). Колбэк не бросает.
+  if (onUsage) {
+    onUsage(data.usage, model, baseUrl);
+  }
   const choice = data.choices?.[0];
   if (!choice) throw new Error('LLM: empty response (no choices)');
   const msg = choice.message;

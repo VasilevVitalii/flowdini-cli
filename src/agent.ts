@@ -1,6 +1,6 @@
 // Роль-агент: tool-calling цикл поверх LLM. Возвращает итоговый текст раздела.
 import { chat } from './llm.js';
-import type { TFdChatMessage, TFdTool } from './llm.js';
+import type { TFdChatMessage, TFdTool, TFdUsage } from './llm.js';
 
 export interface TFdRunRoleOpts {
   baseUrl: string;
@@ -11,6 +11,7 @@ export interface TFdRunRoleOpts {
   tools?: TFdTool[];
   callTool?: (name: string, args: Record<string, unknown>) => Promise<string>;
   maxTurns?: number;
+  onUsage?: (usage: TFdUsage | undefined, model: string, baseUrl: string) => void;
 }
 
 export async function runRole(opts: TFdRunRoleOpts): Promise<string> {
@@ -20,7 +21,7 @@ export async function runRole(opts: TFdRunRoleOpts): Promise<string> {
     { role: 'user', content: opts.user },
   ];
   for (let turn = 0; turn < maxTurns; turn++) {
-    const msg = await chat(opts.baseUrl, opts.apiKey, opts.model, messages, opts.tools);
+    const msg = await chat(opts.baseUrl, opts.apiKey, opts.model, messages, opts.tools, 180_000, opts.onUsage);
     if (msg.tool_calls !== undefined && msg.tool_calls.length > 0) {
       if (opts.callTool === undefined) {
         throw new Error(`LLM requested tool ${msg.tool_calls[0].function.name}, but callTool is not set`);

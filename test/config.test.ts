@@ -138,10 +138,10 @@ describe('validateModelConfig', () => {
 describe('parseRoleConfig', () => {
   it('парсит роль → модель + права DB', () => {
     const cfg = parseRoleConfig(
-      'role:\n  AI.CODER:\n    model: deepseek-v4-pro\n    db:\n      database:\n        allow: [execSql, getDdl]\n',
+      'role:\n  AI.CODER:\n    model: deepseek-v4-pro\n    db:\n      allow-tool: [execSql, getDdl]\n',
     );
     expect(cfg.role['AI.CODER'].model).toBe('deepseek-v4-pro');
-    expect(cfg.role['AI.CODER'].db?.database.allow).toEqual(['execSql', 'getDdl']);
+    expect(cfg.role['AI.CODER'].db?.allowTool).toEqual(['execSql', 'getDdl']);
   });
 
   it('роль без db → db undefined', () => {
@@ -161,36 +161,42 @@ describe('parseRoleConfig', () => {
     expect(() => parseRoleConfig('role: {}\nmodel: {}\n')).toThrow(/unknown key/);
   });
 
-  it('allow не массив строк → ошибка', () => {
+  it('allow-tool не массив строк → ошибка', () => {
     expect(() =>
-      parseRoleConfig('role:\n  AI.CODER:\n    model: m\n    db:\n      database:\n        allow: [1]\n'),
+      parseRoleConfig('role:\n  AI.CODER:\n    model: m\n    db:\n      allow-tool: [1]\n'),
     ).toThrow(/array of strings/);
+  });
+
+  it('db: неизвестный ключ → ошибка', () => {
+    expect(() =>
+      parseRoleConfig('role:\n  AI.CODER:\n    model: m\n    db:\n      allow: [execSql]\n'),
+    ).toThrow(/unknown key/);
   });
 });
 
 describe('resolveRole', () => {
   const cfg = parseRoleConfig(
-    'role:\n  AI.CODER:\n    model: base\n    db:\n      database:\n        allow: [execSql]\n' +
+    'role:\n  AI.CODER:\n    model: base\n    db:\n      allow-tool: [execSql]\n' +
       '  AI.CODER.JUNIOR:\n    model: junior\n' +
-      '  AI.CODER.SENIOR:\n    model: senior\n    db:\n      database:\n        allow: [getDdl]\n',
+      '  AI.CODER.SENIOR:\n    model: senior\n    db:\n      allow-tool: [getDdl]\n',
   );
 
   it('INSTANCE без своей записи наследует model/db от FUNC', () => {
     const r = resolveRole(cfg, 'AI.CODER.APPRENTICE')!;
     expect(r.model).toBe('base');
-    expect(r.db?.database.allow).toEqual(['execSql']);
+    expect(r.db?.allowTool).toEqual(['execSql']);
   });
 
   it('INSTANCE со своей записью: model свой, db (отсутствует) от FUNC', () => {
     const r = resolveRole(cfg, 'AI.CODER.JUNIOR')!;
     expect(r.model).toBe('junior');
-    expect(r.db?.database.allow).toEqual(['execSql']);
+    expect(r.db?.allowTool).toEqual(['execSql']);
   });
 
-  it('db у INSTANCE задан — заменяет FUNC целиком (allow не объединяется)', () => {
+  it('db у INSTANCE задан — заменяет FUNC целиком (allow-tool не объединяется)', () => {
     const r = resolveRole(cfg, 'AI.CODER.SENIOR')!;
     expect(r.model).toBe('senior');
-    expect(r.db?.database.allow).toEqual(['getDdl']);
+    expect(r.db?.allowTool).toEqual(['getDdl']);
   });
 
   it('нет ни INSTANCE, ни FUNC → undefined', () => {
@@ -199,11 +205,11 @@ describe('resolveRole', () => {
 });
 
 describe('roleDbAllow', () => {
-  it('объединяет allow по всем серверам', () => {
+  it('возвращает db.allow-tool роли', () => {
     const r = parseRoleConfig(
-      'role:\n  AI.CODER:\n    model: m\n    db:\n      database:\n        allow: [a, b]\n      files:\n        allow: [b, c]\n',
+      'role:\n  AI.CODER:\n    model: m\n    db:\n      allow-tool: [a, b]\n',
     ).role['AI.CODER'];
-    expect(roleDbAllow(r)).toEqual(['a', 'b', 'c']);
+    expect(roleDbAllow(r)).toEqual(['a', 'b']);
   });
 
   it('без db → пустой список', () => {
@@ -213,16 +219,40 @@ describe('roleDbAllow', () => {
 });
 
 describe('parseDbConfig', () => {
-  it('парсит каталог серверов (алиас → config + connection)', () => {
-    const cfg = parseDbConfig('db:\n  database:\n    config-dir: ../.connect.json\n    connection: mssql\n');
-    expect(cfg.db.database.configDir).toBe('../.connect.json');
-    expect(cfg.db.database.connection).toBe('mssql');
+  it('парсит mssql с прямыми настройками коннекта (login/base → server/auth)', () => {
+    const cfg = parseDbConfig(
+      'db:\n  connection:\n    kind: mssql\n    host: 192.168.1.50\n    port: 18202\n    login: u\n    password: p\n    base: test\n',
+    );
+    const c = cfg.db.connection.param;
+    expect(c.kind).toBe('mssql');
+    expect(c).toEqual({
+      kind: 'mssql',
+      server: '192.168.1.50',
+      port: 18202,
+      database: 'test',
+      auth: { kind: 'mssql', user: 'u', password: 'p' },
+    });
+    expect(cfg.db.connection.name).toBe('test');
   });
 
-  it('сервер без config (объявлен, но не подключён)', () => {
-    const cfg = parseDbConfig('db:\n  database: {}\n');
-    expect(cfg.db.database.configDir).toBeUndefined();
-    expect(cfg.db.database.connection).toBeUndefined();
+  it('mssql без base → database undefined, name undefined', () => {
+    const cfg = parseDbConfig('db:\n  connection:\n    kind: mssql\n    host: h\n    login: u\n    password: p\n');
+    expect(cfg.db.connection.param).toMatchObject({ kind: 'mssql', database: undefined });
+    expect(cfg.db.connection.name).toBeUndefined();
+  });
+
+  it('pg: base обязателен', () => {
+    expect(() => parseDbConfig('db:\n  connection:\n    kind: pg\n    host: h\n    login: u\n    password: p\n')).toThrow(/base/);
+  });
+
+  it('ora: service обязателен, name = service', () => {
+    const cfg = parseDbConfig('db:\n  connection:\n    kind: ora\n    host: h\n    login: u\n    password: p\n    service: FREEPDB1\n');
+    expect(cfg.db.connection.param).toMatchObject({ kind: 'ora', host: 'h', service: 'FREEPDB1', user: 'u', password: 'p' });
+    expect(cfg.db.connection.name).toBe('FREEPDB1');
+  });
+
+  it('неизвестный kind → ошибка', () => {
+    expect(() => parseDbConfig('db:\n  connection:\n    kind: mysql\n    host: h\n    login: u\n    password: p\n')).toThrow(/kind/);
   });
 
   it('пустой текст → пустой каталог', () => {
@@ -230,32 +260,30 @@ describe('parseDbConfig', () => {
   });
 
   it('неизвестный ключ сервера → ошибка', () => {
-    expect(() => parseDbConfig('db:\n  database:\n    server: s\n')).toThrow(/unknown key/);
+    expect(() => parseDbConfig('db:\n  connection:\n    server: s\n')).toThrow(/unknown key/);
   });
 
-  it('config не строка → ошибка', () => {
-    expect(() => parseDbConfig('db:\n  database:\n    config-dir: [1]\n')).toThrow(/config-dir/);
+  it('host не строка → ошибка', () => {
+    expect(() => parseDbConfig('db:\n  connection:\n    kind: pg\n    host: [1]\n    login: u\n    password: p\n')).toThrow(/host/);
   });
 
-  it('connection не строка → ошибка', () => {
-    expect(() => parseDbConfig('db:\n  database:\n    connection: [1]\n')).toThrow(/connection/);
+  it('port не целое → ошибка', () => {
+    expect(() => parseDbConfig('db:\n  connection:\n    kind: pg\n    host: h\n    port: 1.5\n    login: u\n    password: p\n')).toThrow(/port/);
   });
 });
 
 describe('validateDbConfig', () => {
-  const db = parseDbConfig('db:\n  database:\n    config-dir: ../.connect.json\n');
-
-  it('роль ссылается на объявленный сервер — ошибок нет', () => {
-    const role = parseRoleConfig('role:\n  AI.CODER:\n    model: m\n    db:\n      database:\n        allow: [execSql]\n');
-    expect(validateDbConfig(db, role)).toEqual([]);
+  it('валидные инструменты — ошибок нет', () => {
+    const role = parseRoleConfig('role:\n  AI.CODER:\n    model: m\n    db:\n      allow-tool: [execSql, getDdl]\n');
+    expect(validateDbConfig(role)).toEqual([]);
   });
 
-  it('роль ссылается на необъявленный сервер — висячая ссылка (fail-closed)', () => {
-    const role = parseRoleConfig('role:\n  AI.CODER:\n    model: m\n    db:\n      files:\n        allow: [read]\n');
-    const errs = validateDbConfig(db, role);
+  it('неизвестный инструмент → ошибка (fail-closed)', () => {
+    const role = parseRoleConfig('role:\n  AI.CODER:\n    model: m\n    db:\n      allow-tool: [execSql, dropTable]\n');
+    const errs = validateDbConfig(role);
     expect(errs).toHaveLength(1);
     expect(errs[0].name).toBe('AI.CODER');
-    expect(errs[0].error).toMatch(/files/);
+    expect(errs[0].error).toMatch(/dropTable/);
   });
 });
 

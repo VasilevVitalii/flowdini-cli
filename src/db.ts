@@ -2,7 +2,6 @@
 // Бывший mcp.ts: self-spawn `vv-db-mcp --mcp-serve` заменён на локальный реестр
 // host-инструментов. Домен (каталог `db.meta.*`, `exec`) живёт в `vv-db-connection`;
 // `vv-db-mcp` остаётся тонкой MCP-обёрткой для внешних клиентов (Claude Desktop и пр.).
-import { readFile } from 'node:fs/promises';
 import { DbConnection } from 'vv-db-connection';
 import type { DbMeta, TConnectionParam, TDbParam } from 'vv-db-connection';
 
@@ -23,7 +22,7 @@ export interface TFdDbClient {
   close: () => Promise<void>;
 }
 
-/** Ошибка конфигурации подключения (.connect.json) — выводится как есть. */
+/** Ошибка параметров соединения (fd.db.yaml) — выводится как есть. */
 export class DbConfigError extends Error {
   constructor(messages: string[]) {
     super(messages.join('\n'));
@@ -104,45 +103,45 @@ async function dispatch(
 const TOOLS: TFdDbTool[] = [
   {
     name: 'execSql',
-    description: 'Выполнить SQL (DDL/DML/SELECT). Править процедуры, функции и представления; DDL таблиц и изменение данных — только с разрешения роли.',
+    description: 'Run SQL (DDL/DML/SELECT). May edit procedures, functions and views; table DDL and data changes only when permitted by the role.',
     inputSchema: {
       type: 'object',
       properties: {
-        sql: { type: 'string', description: 'SQL-запрос' },
-        params: { type: 'array', description: 'Параметры запроса ({ name, value?, type? })' },
+        sql: { type: 'string', description: 'SQL statement' },
+        params: { type: 'array', description: 'Query parameters ({ name, value?, type? })' },
       },
       required: ['sql'],
     },
   },
   {
     name: 'getDdl',
-    description: 'Текст определения объекта БД (view / procedure / function / trigger).',
+    description: 'Definition text of a database object (view / procedure / function / trigger).',
     inputSchema: {
       type: 'object',
       properties: {
-        schema: { type: 'string', description: 'Схема (по умолчанию — схема подключения)' },
-        name: { type: 'string', description: 'Имя объекта' },
+        schema: { type: 'string', description: 'Schema (defaults to the connection schema)' },
+        name: { type: 'string', description: 'Object name' },
         objectType: { type: 'string', enum: ['view', 'procedure', 'function', 'trigger'] },
-        table: { type: 'string', description: 'Для триггера — таблица, на которой он висит' },
+        table: { type: 'string', description: 'For a trigger — the table it is attached to' },
       },
       required: ['name', 'objectType'],
     },
   },
   {
     name: 'describeTable',
-    description: 'Структура таблицы или представления: колонки и первичный ключ.',
+    description: 'Structure of a table or view: columns and primary key.',
     inputSchema: {
       type: 'object',
       properties: {
         schema: { type: 'string' },
-        table: { type: 'string', description: 'Имя таблицы/представления' },
+        table: { type: 'string', description: 'Table/view name' },
       },
       required: ['table'],
     },
   },
   {
     name: 'listTables',
-    description: 'Список таблиц (опционально — в заданной схеме).',
+    description: 'List of tables (optionally in a given schema).',
     inputSchema: {
       type: 'object',
       properties: { schema: { type: 'string' } },
@@ -150,7 +149,7 @@ const TOOLS: TFdDbTool[] = [
   },
   {
     name: 'listViews',
-    description: 'Список представлений (опционально — в заданной схеме).',
+    description: 'List of views (optionally in a given schema).',
     inputSchema: {
       type: 'object',
       properties: { schema: { type: 'string' } },
@@ -158,7 +157,7 @@ const TOOLS: TFdDbTool[] = [
   },
   {
     name: 'listRoutines',
-    description: 'Список хранимых процедур и функций (опционально — в заданной схеме).',
+    description: 'List of stored procedures and functions (optionally in a given schema).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -170,49 +169,15 @@ const TOOLS: TFdDbTool[] = [
 ];
 
 /**
- * Открыть соединение из `.connect.json` (формат vv-db-mcp: `{ connections: [...] }`).
- * `connectionName` — имя записи внутри файла (по умолчанию `mssql`).
+ * Открыть соединение по параметрам TConnectionParam (fd.db.yaml, смапленным в config.ts).
+ * Раньше читал `.connect.json` (формат vv-db-mcp) — заменено прямыми настройками.
  */
-export async function openDb(configPath: string, connectionName = 'mssql'): Promise<TFdDbClient> {
-  let raw: string;
-  try {
-    raw = await readFile(configPath, 'utf8');
-  } catch (e) {
-    throw new DbConfigError([`cannot read DB config ${configPath}: ${(e as Error).message}`]);
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch (e) {
-    const m = /line (\d+) column (\d+)/.exec((e as Error).message);
-    throw new DbConfigError([
-      m !== null
-        ? `DB config ${configPath} is not valid JSON (line ${m[1]}, column ${m[2]})`
-        : `DB config ${configPath} is not valid JSON`,
-    ]);
-  }
-  const connections = (parsed as { connections?: unknown }).connections;
-  if (!Array.isArray(connections) || connections.length === 0) {
-    throw new DbConfigError([`DB config ${configPath}: "connections" must be a non-empty array`]);
-  }
-  const found = connections.find(
-    (c) => (c as { name?: unknown } | null)?.name === connectionName,
-  );
-  if (found === undefined) {
-    const names = connections
-      .map((c) => JSON.stringify((c as { name?: unknown } | null)?.name))
-      .join(', ');
-    throw new DbConfigError([
-      `DB config ${configPath}: connection "${connectionName}" not found (known: ${names || '—'})`,
-    ]);
-  }
-  // Запись = { name, description?, ...param }; всё, кроме служебных полей, — параметры соединения.
-  const { name: _name, description: _description, ...param } = found as Record<string, unknown>;
+export async function openDb(param: TConnectionParam): Promise<TFdDbClient> {
   let db: DbConnection;
   try {
-    db = new DbConnection(param as TConnectionParam);
+    db = new DbConnection(param);
   } catch (e) {
-    throw new DbConfigError([`connection "${connectionName}": ${(e as Error).message}`]);
+    throw new DbConfigError([`connection: ${(e as Error).message}`]);
   }
   return {
     tools: TOOLS,

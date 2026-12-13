@@ -10,7 +10,9 @@ import {
   nowStamp,
   stampHeader,
   stampRoleFields,
+  stampQuestions,
   stampFixItem,
+  answersSkeleton,
   buildCrash,
   isNotFoundError,
   snapshotDefinitions,
@@ -20,6 +22,14 @@ import {
   numberL1Headers,
   hasOpenFence,
   readLatestSnapshot,
+  confirmationQuestionAddrs,
+  answerAddrFor,
+  confirmationsAccepted,
+  isCoderHandoff,
+  shouldGenerateTaskSpecs,
+  buildConfirmationQuestions,
+  buildIssueHandoff,
+  buildCrashQuestions,
 } from '../src/driver.js';
 import type { TFdDbClient } from '../src/db.js';
 import { textToStructure } from 'flowdini-spec';
@@ -232,8 +242,8 @@ describe('snapshotDefinitions', () => {
 describe('buildUserPrompt', () => {
   it('CODE: хост пишет заголовок, LLM — только тело', () => {
     const p = buildUserPrompt('AI.CODER.JUNIOR', 'журнал', 'CODE', 'ISSUE 1', 1);
-    expect(p).toContain('проставляет хост');
-    expect(p).toContain('только тело');
+    expect(p).toContain('stamped by the host');
+    expect(p).toContain('only the section body');
     expect(p).not.toContain('[fd-from:: AI.CODER.JUNIOR]');
     expect(p).not.toContain('Напиши раздел «# CODE 1»');
   });
@@ -242,26 +252,26 @@ describe('buildUserPrompt', () => {
     const p = buildUserPrompt('AI.REVIEWER', 'журнал', 'REVIEW', 'CODE 1', 2);
     expect(p).toContain('## BUG N');
     expect(p).toContain('AI.CODER.SENIOR');
-    expect(p).toContain('проставляет хост');
+    expect(p).toContain('stamped by the host');
   });
 
   it('FIX подсказывает вложенные заголовки и fd-to:: AI.REVIEWER', () => {
     const p = buildUserPrompt('AI.CODER.SENIOR', 'журнал', 'FIX', 'REVIEW 1#BUG 1', 2);
     expect(p).toContain('AI.CODER.SENIOR');
     expect(p).toContain('fd-to:: AI.REVIEWER');
-    expect(p).toContain('проставляет хост');
+    expect(p).toContain('stamped by the host');
   });
 
   it('accept-ответ НЕ `+` (отказ) — НЕ велит писать DONE от AI, а вернуть человеку', () => {
     const p = buildUserPrompt('AI.ANALYST', 'журнал', null, 'ANSWERS 1#A 1', 2, { acceptAnswer: false });
-    expect(p).toContain('отказ → QUESTIONS к человеку');
+    expect(p).toContain('rejection → QUESTIONS to the human');
     expect(p).not.toContain('отказ → DONE');
-    expect(p).toContain('DONE поставит сам человек');
+    expect(p).toContain('the human sets DONE themselves');
   });
 
   it('accept-ответ `+` — передать задание дальше (ISSUE)', () => {
     const p = buildUserPrompt('AI.ANALYST', 'журнал', null, 'ANSWERS 1#A 1', 2, { acceptAnswer: true });
-    expect(p).toContain('Передай задание дальше (ISSUE)');
+    expect(p).toContain('Pass the task forward — write `# ISSUE` with `fd-to:: AI.CODER`');
   });
 });
 
@@ -429,6 +439,116 @@ describe('stampRoleFields', () => {
   });
 });
 
+describe('stampQuestions', () => {
+  const now = () => new Date('2026-11-23T10:20:30.456Z');
+
+  it('business → HUMAN.ANALYST; убирает fd-domain и написанный моделью fd-to', () => {
+    const body = '# QUESTIONS 1\n[fd-reply:: [[#ISSUE 1]]]\n\n## Q 1\n[fd-domain:: business]\n[fd-to:: AI.WRITER]\n\nвопрос';
+    const { text, errors } = stampQuestions(body, 'AI.ANALYST', now);
+    expect(errors).toEqual([]);
+    expect(text).toBe(
+      '# QUESTIONS 1\n[fd-reply:: [[#ISSUE 1]]]\n\n## Q 1\n[fd-from:: AI.ANALYST] [fd-createdAt:: 2026-11-23T10:20:30Z] [fd-to:: HUMAN.ANALYST]\n\nвопрос',
+    );
+  });
+
+  it('technical → HUMAN.CODER, general → HUMAN.GENERAL', () => {
+    const body = '# QUESTIONS 1\n\n## Q 1\n[fd-domain:: technical]\n\nтип поля?\n\n## Q 2\n[fd-domain:: general]\n\nа это?\n';
+    const { text, errors } = stampQuestions(body, 'AI.ANALYST', now);
+    expect(errors).toEqual([]);
+    expect(text).toContain('[fd-to:: HUMAN.CODER]');
+    expect(text).toContain('[fd-to:: HUMAN.GENERAL]');
+    expect(text).not.toContain('fd-domain');
+  });
+
+  it('отсутствующий маркер — general (HUMAN.GENERAL), не ошибка', () => {
+    const { text, errors } = stampQuestions('# QUESTIONS 1\n\n## Q 1\n\nвопрос', 'AI.ANALYST', now);
+    expect(errors).toEqual([]);
+    expect(text).toContain('[fd-to:: HUMAN.GENERAL]');
+    expect(text).not.toContain('fd-domain');
+  });
+
+  it('невалидный маркер — general (HUMAN.GENERAL), не ошибка', () => {
+    const { text, errors } = stampQuestions('# QUESTIONS 1\n\n## Q 1\n[fd-domain:: biz]\n\nвопрос', 'AI.ANALYST', now);
+    expect(errors).toEqual([]);
+    expect(text).toContain('[fd-to:: HUMAN.GENERAL]');
+    expect(text).not.toContain('fd-domain');
+  });
+
+  it('L1-контейнер: вычищает fd-to модели и ставит каноничный fd-reply по replyAddr', () => {
+    const body = '# QUESTIONS 1\n[fd-to:: HUMAN.*]\n[fd-reply:: ISSUE 1]\n\n## Q 1\n[fd-domain:: technical]\n\nтип поля?';
+    const { text, errors } = stampQuestions(body, 'AI.ANALYST', now, 'ISSUE 1');
+    expect(errors).toEqual([]);
+    expect(text).not.toContain('HUMAN.*');
+    expect(text).toContain('[fd-reply:: [[#ISSUE 1]]]');
+    expect(text).not.toContain('[fd-reply:: ISSUE 1]');
+    expect(text).toContain('[fd-to:: HUMAN.CODER]');
+  });
+
+  it('неканоничный подзаголовок (## Анализ N вместо ## Q N) — ошибка', () => {
+    const { errors } = stampQuestions('# QUESTIONS 1\n\n## Анализ 1\n[fd-domain:: business]\n\nтекст', 'AI.ANALYST', now);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain('is not a question');
+  });
+
+  it('QUESTIONS без ## Q n — ошибка', () => {
+    const { errors } = stampQuestions('# QUESTIONS 1\n\nпросто текст', 'AI.ANALYST', now);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain('no "## Q n"');
+  });
+
+  it('## Q n внутри REVIEW (гейт) не трогается', () => {
+    const body = '# REVIEW 1\n\n## Q 1\n[fd-domain:: business]\n\nпродолжать?\n';
+    const { text, errors } = stampQuestions(body, 'AI.REVIEWER', now);
+    expect(errors).toEqual([]);
+    expect(text).toContain('[fd-domain:: business]');
+  });
+
+  it('пустой текст возвращается как есть', () => {
+    expect(stampQuestions('', 'AI.ANALYST', now)).toEqual({ text: '', errors: [] });
+  });
+});
+
+describe('answersSkeleton', () => {
+  const now = () => new Date('2026-11-23T10:20:30.456Z');
+
+  it('генерирует # ANSWERS с пустым ## A n под каждый вопрос (fd-from = fd-to вопроса, fd-to = AI.ANALYST)', () => {
+    const section = [
+      '# QUESTIONS 1', '',
+      '## Q 1',
+      '[fd-from:: AI.ANALYST] [fd-to:: HUMAN.ANALYST]',
+      '', 'вопрос 1', '',
+      '## Q 2',
+      '[fd-from:: AI.ANALYST] [fd-to:: HUMAN.CODER]',
+      '', 'вопрос 2',
+    ].join('\n');
+    expect(answersSkeleton(section, textToStructure('', true), now)).toBe(
+      [
+        '# ANSWERS 1', '',
+        '## A 1',
+        '[fd-from:: HUMAN.ANALYST] [fd-createdAt:: 2026-11-23T10:20:30Z] [fd-to:: AI.ANALYST] [fd-reply:: [[#QUESTIONS 1#Q 1]]] [fd-state:: draft]',
+        '',
+        '## A 2',
+        '[fd-from:: HUMAN.CODER] [fd-createdAt:: 2026-11-23T10:20:30Z] [fd-to:: AI.ANALYST] [fd-reply:: [[#QUESTIONS 1#Q 2]]] [fd-state:: draft]',
+        '',
+      ].join('\n'),
+    );
+  });
+
+  it('не QUESTIONS → null', () => {
+    expect(answersSkeleton('# ISSUE 1\n\nbody', textToStructure('', true), now)).toBeNull();
+  });
+
+  it('QUESTIONS без ## Q n → null', () => {
+    expect(answersSkeleton('# QUESTIONS 1\n\nтекст', textToStructure('', true), now)).toBeNull();
+  });
+
+  it('номер ANSWERS продолжает нумерацию существующего журнала', () => {
+    const journal = textToStructure('# ANSWERS 1\n\n## A 1\n[fd-from:: HUMAN.ANALYST]\n\nтело', true);
+    const section = '# QUESTIONS 2\n\n## Q 1\n[fd-from:: AI.ANALYST] [fd-to:: HUMAN.GENERAL]\n\nвопрос';
+    expect(answersSkeleton(section, journal, now)).toContain('# ANSWERS 2\n');
+  });
+});
+
 describe('stampFixItem', () => {
   const now = () => new Date('2026-11-23T10:20:30.456Z');
 
@@ -452,30 +572,30 @@ describe('buildUserPrompt: fixMode/item', () => {
 
   it('item — инструкция «только тело», без вложенных заголовков, дуга одна', () => {
     const p = buildUserPrompt('AI.CODER.SENIOR', journal, 'FIX', 'REVIEW 1#BUG 2', 1, { fixMode: 'item' });
-    expect(p).toContain('только тело фикса');
-    expect(p).not.toContain('Пиши вложенные заголовки');
-    expect(p).toContain('отвечает на дугу «REVIEW 1#BUG 2»');
+    expect(p).toContain('only the fix body');
+    expect(p).not.toContain('Write nested headings');
+    expect(p).toContain('answers the arc "REVIEW 1#BUG 2"');
   });
 
   it('bulk — инструкция вложенных заголовков и «все замечания», без фокуса на одну дугу', () => {
     const p = buildUserPrompt('AI.CODER.SENIOR', journal, 'FIX', 'REVIEW 1', 1, { fixMode: 'bulk' });
-    expect(p).toContain('Пиши вложенные заголовки');
-    expect(p).not.toContain('только тело фикса');
-    expect(p).toContain('ВСЕ открытые замечания');
-    expect(p).not.toContain('отвечает на дугу');
+    expect(p).toContain('Write nested headings');
+    expect(p).not.toContain('only the fix body');
+    expect(p).toContain('ALL open findings');
+    expect(p).not.toContain('answers the arc');
   });
 
   it('item + справка — справка попадает в промпт', () => {
     const ref = 'Замечание «BUG 1»:\n\n## BUG 1\n[fd-from:: AI.REVIEWER]';
     const p = buildUserPrompt('AI.CODER.SENIOR', journal, 'FIX', 'REVIEW 1#BUG 2', 1, { fixMode: 'item', fixReference: ref });
-    expect(p).toContain('Справка');
+    expect(p).toContain('Reference');
     expect(p).toContain('Замечание «BUG 1»');
     expect(p).toContain(ref);
   });
 
   it('item без справки — секции «Справка» нет', () => {
     const p = buildUserPrompt('AI.CODER.SENIOR', journal, 'FIX', 'REVIEW 1#BUG 2', 1, { fixMode: 'item' });
-    expect(p).not.toContain('Справка');
+    expect(p).not.toContain('Reference');
   });
 });
 
@@ -484,21 +604,21 @@ describe('buildUserPrompt: accept-политика', () => {
 
   it('accept (`+`) — «передай дальше», не «разбери»', () => {
     const p = buildUserPrompt('AI.ANALYST', journal, null, 'ANSWERS 1#A 1', 1, { acceptAnswer: true });
-    expect(p).toContain('детерминированный accept');
-    expect(p).toContain('Передай задание дальше');
-    expect(p).not.toContain('Разбери его');
+    expect(p).toContain('deterministic accept');
+    expect(p).toContain('Pass the task forward');
+    expect(p).not.toContain('Process it');
   });
 
   it('не accept — «разбери», правило «только `+`»', () => {
     const p = buildUserPrompt('AI.ANALYST', journal, null, 'ANSWERS 1#A 1', 1, { acceptAnswer: false });
-    expect(p).toContain('Разбери его');
-    expect(p).toContain('Accept — только ровно `+`');
-    expect(p).not.toContain('детерминированный accept');
+    expect(p).toContain('Process it');
+    expect(p).toContain('Accept is only exactly `+`');
+    expect(p).not.toContain('deterministic accept');
   });
 
   it('без acceptAnswer (ISSUE к аналитику) — старая инструкция', () => {
     const p = buildUserPrompt('AI.ANALYST', journal, null, 'ISSUE 1', 1);
-    expect(p).toContain('Раздел выбери сам');
+    expect(p).toContain('Choose the section yourself');
     expect(p).not.toContain('accept');
   });
 });
@@ -618,25 +738,297 @@ describe('buildUserPrompt: REVIEW (R7/R9)', () => {
 
   it('одиночная дуга — предупреждение «несколько дуг» не выводится', () => {
     const p = buildUserPrompt('AI.REVIEWER', journal, 'REVIEW', 'CODE 1', 1, { reviewAddrs: ['CODE 1'] });
-    expect(p).not.toContain('несколько дуг');
+    expect(p).not.toContain('several arcs');
   });
 
   it('несколько дуг — предупреждение со списком адресов', () => {
     const p = buildUserPrompt('AI.REVIEWER', journal, 'REVIEW', 'CODE 1', 1, { reviewAddrs: ['CODE 1', 'FIX 1'] });
-    expect(p).toContain('несколько дуг');
-    expect(p).toContain('«CODE 1»');
-    expect(p).toContain('«FIX 1»');
+    expect(p).toContain('several arcs');
+    expect(p).toContain('"CODE 1"');
+    expect(p).toContain('"FIX 1"');
   });
 
   it('снимок попадает в промпт REVIEW', () => {
     const snap = '### dbo.sp_a.sql\nCREATE PROCEDURE dbo.sp_a\n';
     const p = buildUserPrompt('AI.REVIEWER', journal, 'REVIEW', 'CODE 1', 1, { snapshotText: snap });
-    expect(p).toContain('Актуальный снимок БД');
+    expect(p).toContain('Current DB snapshot');
     expect(p).toContain(snap);
   });
 
   it('без снимка — секции «Актуальный снимок» нет', () => {
     const p = buildUserPrompt('AI.REVIEWER', journal, 'REVIEW', 'CODE 1', 1);
-    expect(p).not.toContain('Актуальный снимок БД');
+    expect(p).not.toContain('Current DB snapshot');
+  });
+});
+
+describe('канон: ТЗ-артефакты и подтверждение', () => {
+  const now = () => new Date('2026-11-23T10:20:30.456Z');
+
+  // Полный журнал на этапе «подтверждение дано»: вопросы-подтверждения + ответы `+`.
+  const confirmedJournal = [
+    '# ISSUE 1',
+    '[fd-from:: AI.WRITER] [fd-createdAt:: 2026-11-23T10:00:00Z] [fd-to:: AI.ANALYST]',
+    '',
+    'постановка',
+    '',
+    '# QUESTIONS 3',
+    '[fd-from:: AI.ANALYST] [fd-createdAt:: 2026-11-23T10:20:30Z] [fd-reply:: [[#ISSUE 1]]]',
+    '',
+    '## Q 1',
+    '[fd-from:: AI.ANALYST] [fd-createdAt:: 2026-11-23T10:20:30Z] [fd-to:: HUMAN.ANALYST]',
+    '',
+    'Аналитическое ТЗ подготовлено в файле [[issue-dom]]. Если всё устраивает — пришлите `+`.',
+    '',
+    '## Q 2',
+    '[fd-from:: AI.ANALYST] [fd-createdAt:: 2026-11-23T10:20:30Z] [fd-to:: HUMAN.CODER]',
+    '',
+    'Техническое задание подготовлено в файле [[issue-app]]. Если всё устраивает — пришлите `+`.',
+    '',
+    '# ANSWERS 3',
+    '',
+    '## A 1',
+    '[fd-from:: HUMAN.ANALYST] [fd-createdAt:: 2026-11-23T10:21:00Z] [fd-to:: AI.ANALYST] [fd-reply:: [[#QUESTIONS 3#Q 1]]]',
+    '',
+    '+',
+    '',
+    '## A 2',
+    '[fd-from:: HUMAN.CODER] [fd-createdAt:: 2026-11-23T10:21:00Z] [fd-to:: AI.ANALYST] [fd-reply:: [[#QUESTIONS 3#Q 2]]]',
+    '',
+    '+',
+    '',
+  ].join('\n');
+
+  describe('confirmationQuestionAddrs', () => {
+    it('находит вопросы, ссылающиеся на файлы ТЗ', () => {
+      const c = textToStructure(confirmedJournal, true);
+      expect(confirmationQuestionAddrs(c)).toEqual(['QUESTIONS 3#Q 1', 'QUESTIONS 3#Q 2']);
+    });
+
+    it('обычные вопросы уточнения (без ссылок на ТЗ) — пусто', () => {
+      const c = textToStructure(
+        '# QUESTIONS 1\n[fd-from:: AI.ANALYST] [fd-to:: AI.ANALYST]\n\n## Q 1\n[fd-from:: AI.ANALYST] [fd-to:: HUMAN.ANALYST]\n\nСколько таблиц?\n',
+        true,
+      );
+      expect(confirmationQuestionAddrs(c)).toEqual([]);
+    });
+
+    it('исторический отказ не блокирует: учитывается только ПОСЛЕДНИЙ блок подтверждений', () => {
+      // Первый блок подтверждений (QUESTIONS 3) — ответ не `+` (отказ).
+      // Второй блок (QUESTIONS 5) — оба `+`. Гейт должен смотреть только на 5-й.
+      const j = [
+        '# QUESTIONS 3',
+        '[fd-from:: AI.ANALYST] [fd-createdAt:: 2026-11-23T10:20:30Z] [fd-reply:: [[#ANSWERS 2#A 1]]]',
+        '',
+        '## Q 1',
+        '[fd-from:: AI.ANALYST] [fd-createdAt:: 2026-11-23T10:20:30Z] [fd-to:: HUMAN.ANALYST]',
+        '',
+        'Аналитическое ТЗ подготовлено в файле [[issue-dom]]. Пришлите `+`.',
+        '',
+        '## Q 2',
+        '[fd-from:: AI.ANALYST] [fd-createdAt:: 2026-11-23T10:20:30Z] [fd-to:: HUMAN.CODER]',
+        '',
+        'Техническое задание подготовлено в файле [[issue-app]]. Пришлите `+`.',
+        '',
+        '# ANSWERS 3',
+        '',
+        '## A 1',
+        '[fd-from:: HUMAN.ANALYST] [fd-createdAt:: 2026-11-23T10:21:00Z] [fd-to:: AI.ANALYST] [fd-reply:: [[#QUESTIONS 3#Q 1]]]',
+        '',
+        '+',
+        '',
+        '## A 2',
+        '[fd-from:: HUMAN.CODER] [fd-createdAt:: 2026-11-23T10:21:00Z] [fd-to:: AI.ANALYST] [fd-reply:: [[#QUESTIONS 3#Q 2]]]',
+        '',
+        'нет, есть замечание',
+        '',
+        '# QUESTIONS 4',
+        '[fd-from:: AI.ANALYST] [fd-createdAt:: 2026-11-23T10:30:00Z] [fd-reply:: [[#ANSWERS 3#A 2]]]',
+        '',
+        '## Q 1',
+        '[fd-from:: AI.ANALYST] [fd-createdAt:: 2026-11-23T10:30:00Z] [fd-to:: HUMAN.CODER]',
+        '',
+        'Уточнение по замечанию.',
+        '',
+        '# ANSWERS 4',
+        '',
+        '## A 1',
+        '[fd-from:: HUMAN.CODER] [fd-createdAt:: 2026-11-23T10:31:00Z] [fd-to:: AI.ANALYST] [fd-reply:: [[#QUESTIONS 4#Q 1]]]',
+        '',
+        'ответ',
+        '',
+        '# QUESTIONS 5',
+        '[fd-from:: AI.ANALYST] [fd-createdAt:: 2026-11-23T10:40:00Z] [fd-reply:: [[#ANSWERS 4#A 1]]]',
+        '',
+        '## Q 1',
+        '[fd-from:: AI.ANALYST] [fd-createdAt:: 2026-11-23T10:40:00Z] [fd-to:: HUMAN.ANALYST]',
+        '',
+        'Аналитическое ТЗ подготовлено в файле [[issue-dom]]. Пришлите `+`.',
+        '',
+        '## Q 2',
+        '[fd-from:: AI.ANALYST] [fd-createdAt:: 2026-11-23T10:40:00Z] [fd-to:: HUMAN.CODER]',
+        '',
+        'Техническое задание подготовлено в файле [[issue-app]]. Пришлите `+`.',
+        '',
+        '# ANSWERS 5',
+        '',
+        '## A 1',
+        '[fd-from:: HUMAN.ANALYST] [fd-createdAt:: 2026-11-23T10:41:00Z] [fd-to:: AI.ANALYST] [fd-reply:: [[#QUESTIONS 5#Q 1]]]',
+        '',
+        '+',
+        '',
+        '## A 2',
+        '[fd-from:: HUMAN.CODER] [fd-createdAt:: 2026-11-23T10:41:00Z] [fd-to:: AI.ANALYST] [fd-reply:: [[#QUESTIONS 5#Q 2]]]',
+        '',
+        '+',
+        '',
+      ].join('\n');
+      const c = textToStructure(j, true);
+      expect(confirmationQuestionAddrs(c)).toEqual(['QUESTIONS 5#Q 1', 'QUESTIONS 5#Q 2']);
+      expect(confirmationsAccepted(c)).toBe(true);
+    });
+  });
+
+  describe('answerAddrFor / confirmationsAccepted', () => {
+    it('находит ответ `+` на вопрос-подтверждение', () => {
+      const c = textToStructure(confirmedJournal, true);
+      expect(answerAddrFor(c, 'QUESTIONS 3#Q 1')).toBe('ANSWERS 3#A 1');
+      expect(answerAddrFor(c, 'QUESTIONS 3#Q 2')).toBe('ANSWERS 3#A 2');
+    });
+
+    it('оба ответа `+` → confirmationsAccepted true', () => {
+      const c = textToStructure(confirmedJournal, true);
+      expect(confirmationsAccepted(c)).toBe(true);
+    });
+
+    it('один ответ не `+` → false', () => {
+      const j = confirmedJournal.replace('\n+\n\n## A 2', '\nзамечания\n\n## A 2');
+      expect(confirmationsAccepted(textToStructure(j, true))).toBe(false);
+    });
+
+    it('ответы неполные → false', () => {
+      const j = confirmedJournal.split('\n## A 2')[0];
+      expect(confirmationsAccepted(textToStructure(j, true))).toBe(false);
+    });
+  });
+
+  describe('isCoderHandoff', () => {
+    it('ISSUE → AI.CODER — передача кодеру', () => {
+      const t = '# ISSUE 2\n[fd-from:: AI.ANALYST] [fd-createdAt:: 2026-11-23T10:20:30Z] [fd-to:: AI.CODER]\n\nТЗ в файлах.\n';
+      expect(isCoderHandoff(t)).toBe(true);
+    });
+    it('ISSUE → AI.ANALYST (не кодеру) — false', () => {
+      const t = '# ISSUE 1\n[fd-from:: AI.WRITER] [fd-to:: AI.ANALYST]\n\nпостановка\n';
+      expect(isCoderHandoff(t)).toBe(false);
+    });
+    it('QUESTIONS — false', () => {
+      const t = '# QUESTIONS 1\n[fd-from:: AI.ANALYST] [fd-to:: AI.ANALYST]\n\n## Q 1\n[fd-from:: AI.ANALYST] [fd-to:: HUMAN.ANALYST]\n\n?\n';
+      expect(isCoderHandoff(t)).toBe(false);
+    });
+  });
+
+  describe('buildConfirmationQuestions', () => {
+    const base = textToStructure('# ISSUE 1\n[fd-from:: AI.WRITER] [fd-to:: AI.ANALYST]\n\nпостановка\n', true);
+    const t = buildConfirmationQuestions(base, ['ISSUE 1'], now, 'ru');
+
+    it('L1 — QUESTIONS с fd-reply на входную дугу', () => {
+      expect(t).toContain('# QUESTIONS 1');
+      expect(t).toContain('[fd-from:: AI.ANALYST] [fd-createdAt:: 2026-11-23T10:20:30Z] [fd-reply:: [[#ISSUE 1]]]');
+    });
+    it('несколько дуг — fd-reply на все', () => {
+      const multi = buildConfirmationQuestions(base, ['ISSUE 1', 'ANSWERS 1#A 1', 'ANSWERS 1#A 2'], now, 'ru');
+      expect(multi).toContain('[fd-reply:: [[#ISSUE 1]] [[#ANSWERS 1#A 1]] [[#ANSWERS 1#A 2]]]');
+    });
+    it('два вопроса: бизТЗ → HUMAN.ANALYST, техТЗ → HUMAN.CODER', () => {
+      expect(t).toContain('## Q 1');
+      expect(t).toContain('[fd-to:: HUMAN.ANALYST]');
+      expect(t).toContain('## Q 2');
+      expect(t).toContain('[fd-to:: HUMAN.CODER]');
+    });
+    it('текст вопросов ссылается на файлы ТЗ', () => {
+      expect(t).toContain('[[issue-dom]]');
+      expect(t).toContain('[[issue-app]]');
+    });
+    it('валидно парсится и распознаётся как подтверждение', () => {
+      const c = textToStructure(t, true);
+      expect(confirmationQuestionAddrs(c)).toEqual(['QUESTIONS 1#Q 1', 'QUESTIONS 1#Q 2']);
+    });
+  });
+
+  describe('buildIssueHandoff', () => {
+    const c = textToStructure(confirmedJournal, true);
+    const t = buildIssueHandoff(c, now, 'ru');
+
+    it('ISSUE → AI.CODER с ссылками на оба ТЗ', () => {
+      expect(t).toContain('# ISSUE 2');
+      expect(t).toContain('[fd-to:: AI.CODER]');
+      expect(t).toContain('[[issue-dom]]');
+      expect(t).toContain('[[issue-app]]');
+    });
+    it('fd-reply закрывает оба подтверждающих ответа', () => {
+      expect(t).toContain('[fd-reply:: [[#ANSWERS 3#A 1]] [[#ANSWERS 3#A 2]]]');
+    });
+    it('не содержит полного текста ТЗ (только ссылки)', () => {
+      expect(t).not.toContain('Аналитическое ТЗ подготовлено');
+    });
+  });
+
+  describe('shouldGenerateTaskSpecs', () => {
+    const handoff = '# ISSUE 2\n[fd-from:: AI.ANALYST] [fd-createdAt:: 2026-11-23T10:20:30Z] [fd-to:: AI.CODER]\n\n[[issue-dom]] [[issue-app]]';
+    const freeMove = '# ISSUE 2\n[fd-from:: AI.ANALYST] [fd-createdAt:: 2026-11-23T10:20:30Z] [fd-to:: AI.CODER]\n\nпередаю задачу';
+
+    it('свободный ход модели ISSUE → AI.CODER (detHandoff null, ТЗ ещё нет) — перехват да', () => {
+      expect(shouldGenerateTaskSpecs(null, null, false, freeMove, false)).toBe(true);
+    });
+    it('детерминированная передача (detHandoff не-null) — перехват НЕ срабатывает', () => {
+      expect(shouldGenerateTaskSpecs(handoff, null, false, handoff, false)).toBe(false);
+    });
+    it('dry-run — перехвата нет', () => {
+      expect(shouldGenerateTaskSpecs(null, null, true, freeMove, false)).toBe(false);
+    });
+    it('не свободный ход (секция не null) — перехвата нет', () => {
+      expect(shouldGenerateTaskSpecs(null, 'CODE', false, freeMove, false)).toBe(false);
+    });
+    it('ТЗ уже существуют (specsReady) — повторная передача НЕ перегенерирует', () => {
+      expect(shouldGenerateTaskSpecs(null, null, false, freeMove, true)).toBe(false);
+    });
+  });
+
+  describe('buildCrashQuestions', () => {
+    const c = textToStructure('# ISSUE 1\n[fd-from:: AI.ANALYST] [fd-to:: AI.CODER]\n\nТЗ в файлах.\n', true);
+    const t = buildCrashQuestions(
+      c,
+      now,
+      ['AdventureWorks.Production.v_a: database "AdventureWorks" does not match connection "AdventureWorks2022"'],
+      'ISSUE 1',
+    );
+
+    it('QUESTIONS от кодера (fd-from:: AI.CODER) → HUMAN.CODER', () => {
+      expect(t).toContain('# QUESTIONS 1');
+      expect(t).toContain('[fd-from:: AI.CODER]');
+      expect(t).toContain('[fd-to:: HUMAN.CODER]');
+      expect(t).not.toContain('[fd-from:: AI.ANALYST]');
+    });
+    it('fd-reply закрывает входную дугу кодера', () => {
+      expect(t).toContain('[fd-reply:: [[#ISSUE 1]]]');
+    });
+    it('текст ошибки попадает в тело вопроса', () => {
+      expect(t).toContain('AdventureWorks.Production.v_a');
+    });
+    it('в теле ТОЛЬКО факт ошибки — без инструкции «проанализируй и реши»', () => {
+      expect(t).not.toContain('Проанализируй');
+      expect(t).not.toContain('Analyze and decide');
+    });
+    it('структура: контейнер QUESTIONS + единственный ## Q 1 (без Q 2)', () => {
+      expect(t).toContain('## Q 1');
+      expect(t).not.toContain('## Q 2');
+    });
+    it('answers-skeleton строит из него заготовку ANSWERS → HUMAN.CODER (draft)', () => {
+      const skel = answersSkeleton(t, textToStructure('', true), now);
+      expect(skel).not.toBeNull();
+      expect(skel).toContain('# ANSWERS 1');
+      expect(skel).toContain('[fd-from:: HUMAN.CODER]');
+      expect(skel).toContain('[fd-to:: AI.ANALYST]');
+      expect(skel).toContain('[fd-state:: draft]');
+    });
   });
 });

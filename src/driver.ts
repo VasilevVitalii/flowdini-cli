@@ -1,8 +1,9 @@
 // Драйвер цикла исполнения: nextStep → roleBrief → агент-роль (LLM + БД) → раздел → taskCheck → снапшот.
-import { readFile, writeFile, readdir, rename, realpath } from 'node:fs/promises';
-import { join, resolve, sep } from 'node:path';
+import { readFile, writeFile, readdir, rename } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { textToStructure, HEADING_RE, openFence, isClosingFence } from 'flowdini-spec';
-import type { TFdContent } from 'flowdini-spec';
+import type { TFdContent, TFdLevel } from 'flowdini-spec';
 import {
   contentPretty,
   nextStep,
@@ -19,13 +20,22 @@ import {
   captureSnapshot,
   fixReference,
   acceptOf,
+  isDraft,
   nowStamp,
+  topicFields,
+  topicAddr,
+  extractLinks,
+  parseAddr,
 } from 'flowdini-engine';
 import type { TFdSpecConfig, TFdBudgetSpec, TFdDbLookup, TFdGetDefinition, TFdDbObject } from 'flowdini-engine';
 import type { TFdProviderRegistry, TFdModelRegistry, TFdRoleRegistry } from './config.js';
 import { resolveModel, resolveRole, roleDbAllow } from './config.js';
 import { runRole } from './agent.js';
 import type { TFdDbClient, TFdDbTool } from './db.js';
+import type { TFdTool } from './llm.js';
+import { KnowledgeService } from './knowledge.js';
+import { ingestTask } from './ingest.js';
+import { makeRecorder } from './price.js';
 
 export interface TFdRunOptions {
   taskDir: string;
@@ -210,72 +220,44 @@ async function buildSystemPrompt(
   tools: string[],
   budget: TFdBudgetSpec | undefined,
   context: string[],
-  knowledge: string[],
-  knowledgeRoot: string,
+  knowledgeFiles: string[],
+  kb: KnowledgeService,
   gate: boolean,
   connection: string | null,
+  language?: string,
 ): Promise<string> {
   const lines: string[] = [];
-  lines.push(`Ты — роль «${role}» в процессе разработки по методологии flowdini.`);
+  lines.push(`You are the "${role}" role in a flowdini-methodology development process.`);
   lines.push('');
-  lines.push(`Твоя задача — написать РОВНО ОДИН следующий раздел журнала (markdown) в ответ на открытую дугу. Ничего кроме этого раздела: без пояснений, без «вот мой ответ».`);
+  lines.push('Your task is to write EXACTLY ONE next journal section (markdown) in response to the open arc. Nothing but this section: no explanations, no "here is my answer".');
   lines.push('');
-  lines.push('Твои оси:');
+  lines.push('Your axes:');
   lines.push(osesLines(model, tools, budget));
   lines.push('');
-  // SPEC-биндинги (доверенный конфиг владельца) — читаем как есть.
-  // R7: обязательный минимум контекста роли — fail-closed. Отсутствующий/нечитаемый
-  // файл не молча пропускается, а останавливает ход: иначе роль работает без
-  // контрактов безопасности/карты схемы, которые ей обязаны передать.
-  for (const f of context) {
-    const p = resolve(knowledgeRoot, f);
-    const text = await readIfExists(p);
-    if (text === null) {
-      throw new Error(`SPEC context "${f}" is unreadable (${p}): required minimum context for role ${role} is unavailable`);
-    }
-    lines.push(`Контекст из «${f}»:`);
-    lines.push('```');
-    lines.push(text);
-    lines.push('```');
-    lines.push('');
-  }
-  // fd-knowledge (пользовательский ввод из ISSUE) — не выпускаем за knowledgeRoot (path traversal, симлинки).
-  const knowledgeReal = await realpath(knowledgeRoot).catch(() => null);
-  for (const f of knowledge) {
-    const p = resolve(knowledgeRoot, f);
-    if (knowledgeReal === null) continue; // knowledgeRoot не резолвится — knowledge недоступен, файл не читаем (fail-closed)
-    const rp = await realpath(p).catch(() => null);
-    if (rp === null) continue; // файла нет
-    if (rp !== knowledgeReal && !rp.startsWith(knowledgeReal + sep)) continue; // вне knowledge
-    const text = await readIfExists(rp);
-    if (text !== null) {
-      lines.push(`Контекст из «${f}»:`);
-      lines.push('```');
-      lines.push(text);
-      lines.push('```');
-      lines.push('');
-    }
-  }
-  lines.push('Правила формата раздела (строго):');
-  lines.push('1. Заголовок L1: `# {РАЗДЕЛ} {N}` (с номером). НО если хост не сообщил тебе конкретный раздел и номер (свободный ход), пиши заголовок БЕЗ номера — `# {РАЗДЕЛ}`; корректный номер проставит хост.');
-  lines.push('2. Свойства — ОДНОЙ строкой сразу под заголовком, в порядке `fd-from`, `fd-createdAt`, `fd-to`, `fd-reply`.');
-  lines.push('3. После строки свойств — пустая строка, затем тело раздела.');
-  lines.push('4. Тело — по существу, на русском.');
-  lines.push('5. Вложенные заголовки (`##`) — ОБЯЗАТЕЛЬНО с номером: `## ИМЯ N`. Заголовок без номера — ошибка валидации, раздел не примут. Если подзаголовки не нужны, пиши тело обычными абзацами/списками, без `##`.');
+  // Врезка контекста: SPEC-биндинги (доверенный минимум роли, fail-closed) + fd-knowledge
+  // (пользовательский ввод из ISSUE — читается только внутри knowledgeRoot). Чтение и
+  // проверка доступа — в KnowledgeService.
+  lines.push(...(await kb.embedLines(role, context, knowledgeFiles)));
+  lines.push('Section format rules (strict):');
+  lines.push('1. L1 heading: `# {SECTION} {N}` (with a number). BUT if the host did not give you a specific section and number (free move), write the heading WITHOUT a number — `# {SECTION}`; the host will stamp the correct number.');
+  lines.push('2. Properties — on ONE line right under the heading, in order `fd-from`, `fd-createdAt`, `fd-to`, `fd-reply`.');
+  lines.push('3. After the properties line — a blank line, then the section body.');
+  lines.push(`4. Body — to the point, in "${language ?? 'ru'}".`);
+  lines.push('5. Nested headings (`##`) — ALWAYS with a number: `## NAME N`. A heading without a number is a validation error — the section will be rejected. If subsections are not needed, write the body as plain paragraphs/lists, without `##`.');
   if (gate) {
-    lines.push('6. ОБЯЗАТЕЛЬНО: первым вложенным заголовком этого раздела должен быть `## Q N` (с номером, как у прочих вложенных заголовков) к HUMAN.CODER — вопрос, продолжать ли итерацию. Это гейт.');
+    lines.push('6. REQUIRED: the first nested heading of this section must be `## Q N` (with a number, like other nested headings) addressed to HUMAN.CODER — a question whether to continue the iteration. This is the gate.');
   }
   lines.push('');
   if (connection !== null) {
-    lines.push(`Подключение к БД — «${connection}» (in-process; аргумент \`connection\` в инструменты не передаётся).`);
+    lines.push(`Database connection — "${connection}" (in-process; the \`connection\` argument is not passed to tools).`);
   }
-  // Права роли — производные от allowlist инструментов (fd.db.yaml), а не отдельного
-  // конфига: execSql теперь без ограничений, поэтому граница «что роли можно»
-  // держится этой инструкцией, а не техническим фильтром.
+  // Права роли — производные от allowlist инструментов (fd.role.yaml: db.allow-tool),
+  // а не отдельного конфига: execSql теперь без ограничений, поэтому граница
+  // «что роли можно» держится этой инструкцией, а не техническим фильтром.
   if (tools.includes('execSql')) {
-    lines.push('Тебе можно править только процедуры, функции и представления (PROC/FUNC/VIEW). DDL таблиц и изменения данных — не трогать.');
+    lines.push('You may only edit procedures, functions and views (PROC/FUNC/VIEW). Do not touch table DDL or data changes.');
   } else {
-    lines.push('Доступ к БД — только чтение (getDdl / describeTable / listTables / listViews / listRoutines). Не изменяй объекты БД.');
+    lines.push('Database access is read-only (getDdl / describeTable / listTables / listViews / listRoutines). Do not modify database objects.');
   }
   return lines.join('\n');
 }
@@ -341,6 +323,120 @@ export function stampRoleFields(
   return contentPretty(content, now);
 }
 
+/** Хост-штамповка QUESTIONS. Модель пишет только текст вопросов; свойства — за хостом.
+ *  Адресат каждого `## Q n`: маркер `[fd-domain:: business|technical|general]` от модели —
+ *  МЯГКАЯ подсказка (модель может его не писать); хост валидирует значение и маппит
+ *  в `fd-to` (business → HUMAN.ANALYST, technical → HUMAN.CODER, general → HUMAN.GENERAL).
+ *  Невалидный/отсутствующий маркер → general (HUMAN.GENERAL), НЕ ошибка — правило хоста
+ *  «непонятно кому → general» важнее попытки угадать. Хост перезаписывает
+ *  fd-from/fd-createdAt и вычищает всё лишнее, что модель написала на `## Q n`
+ *  (fd-domain/fd-to/fd-from/fd-createdAt — в т.ч. недопустимый адресат AI.WRITER/HUMAN.*).
+ *  L1-контейнер: вычищает fd-to (адресат не на контейнере) и ставит каноничный
+ *  fd-reply на входную дугу (`replyAddr`) — модель пишет его ненадёжно («ISSUE 1» без [[#]]).
+ *  Fail-closed только на СТРУКТУРЕ (не-`## Q n` подзаголовок, QUESTIONS без вопросов) —
+ *  её хост не починит без LLM. `## Q n` внутри REVIEW (гейт) сюда не попадает. */
+export function stampQuestions(
+  text: string,
+  role: string,
+  now: () => Date = () => new Date(),
+  replyAddr?: string,
+): { text: string; errors: string[] } {
+  if (text.trim() === '') return { text, errors: [] };
+  const content = textToStructure(text, true);
+  const errors: string[] = [];
+  const domainToRole: Record<string, string> = {
+    business: 'HUMAN.ANALYST',
+    technical: 'HUMAN.CODER',
+    general: 'HUMAN.GENERAL',
+  };
+  const validDomains = new Set(Object.keys(domainToRole));
+  let sawQuestionsL1 = false;
+  let sawSubsection = false;
+  for (const item of content.itemList) {
+    const t = item.topic;
+    if (t.level1?.title !== 'QUESTIONS') continue;
+    if (t.level2 === null) {
+      sawQuestionsL1 = true;
+      // L1-контейнер: fd-to не нужен (адресат живёт на `## Q n`), fd-domain — маркер.
+      t.inlineList = t.inlineList.filter(
+        (f) => f.source !== 'topic' || !['fd-to', 'fd-domain'].includes(f.param),
+      );
+      // fd-reply на входную дугу ставит хост: модель пишет «ISSUE 1» вместо [[#ISSUE 1]].
+      if (replyAddr !== undefined) {
+        t.inlineList = t.inlineList.filter((f) => f.source !== 'topic' || f.param !== 'fd-reply');
+        t.inlineList.push({ param: 'fd-reply', valueList: [`[[#${replyAddr}]]`], source: 'topic' });
+      }
+      continue;
+    }
+    sawSubsection = true;
+    // Подзаголовок внутри QUESTIONS: канон допускает только `## Q n`.
+    if (t.level2.title !== 'Q') {
+      errors.push(
+        `QUESTIONS ${t.level1.idx}: subsection "## ${t.level2.title} ${t.level2.idx}" is not a question "## Q n" (each question must be its own ## Q n)`,
+      );
+      continue;
+    }
+    const domainField = t.inlineList.filter((f) => f.source === 'topic' && f.param === 'fd-domain');
+    const val = domainField.length > 0 ? (domainField[domainField.length - 1].valueList[0] ?? '') : '';
+    const domain = validDomains.has(val) ? val : 'general';
+    // Хост перезаписывает свойства: адресат — по валидированной подсказке (иначе general),
+    // fd-from/fd-createdAt — от хоста. Написанное моделью вычищаем.
+    t.inlineList = t.inlineList.filter(
+      (f) => f.source !== 'topic' || !['fd-from', 'fd-createdAt', 'fd-to', 'fd-domain'].includes(f.param),
+    );
+    t.inlineList.push({ param: 'fd-from', valueList: [role], source: 'topic' });
+    t.inlineList.push({ param: 'fd-createdAt', valueList: [nowStamp(now)], source: 'topic' });
+    t.inlineList.push({ param: 'fd-to', valueList: [domainToRole[domain]], source: 'topic' });
+  }
+  if (sawQuestionsL1 && !sawSubsection) {
+    errors.push('QUESTIONS: section has no "## Q n" subsections (each question must be its own ## Q n)');
+  }
+  return { text: contentPretty(content, now), errors };
+}
+
+/**
+ * Хост-заготовка раздела ответов (настройка `spec.answers-skeleton`): после
+ * QUESTIONS хост детерминированно дописывает `# ANSWERS n` с пустым `## A k`
+ * под каждый вопрос — `fd-from` = адресат вопроса (`fd-to` вопроса),
+ * `fd-createdAt` = now, `fd-to:: AI.ANALYST` (ответ уходит аналитику на разбор —
+ * иначе дуга `ANSWERS n#A m → AI.ANALYST` не откроется и аналитик не разберёт
+ * ответ), `fd-reply` на вопрос, `fd-state:: draft` (черновик: машина состояний
+ * его игнорирует). Человек дописывает тело и снимает `fd-state:: draft`.
+ * Не QUESTIONS / нет вопросов → `null`.
+ */
+export function answersSkeleton(sectionText: string, content: TFdContent, now: () => Date): string | null {
+  const parsed = textToStructure(sectionText, true);
+  const l1s = level1List(parsed);
+  if (l1s.length !== 1 || l1s[0].title !== 'QUESTIONS') return null;
+  const qIdx = l1s[0].idx;
+  const questions = parsed.itemList.filter(
+    (it) =>
+      it.topic.level1?.title === 'QUESTIONS' &&
+      it.topic.level2?.title === 'Q' &&
+      it.topic.level3 === null,
+  );
+  if (questions.length === 0) return null;
+  const aIdx = nextL1Number(content, 'ANSWERS');
+  const parts: string[] = [`# ANSWERS ${aIdx}`, ''];
+  for (const it of questions) {
+    const n = it.topic.level2!.idx;
+    const to = it.topic.inlineList.filter((f) => f.param === 'fd-to').flatMap((f) => f.valueList);
+    const from = to.length > 0 ? to[to.length - 1] : 'HUMAN.GENERAL';
+    parts.push(`## A ${n}`);
+    parts.push(`[fd-from:: ${from}] [fd-createdAt:: ${nowStamp(now)}] [fd-to:: AI.ANALYST] [fd-reply:: [[#QUESTIONS ${qIdx}#Q ${n}]]] [fd-state:: draft]`);
+    parts.push('');
+  }
+  return parts.join('\n');
+}
+
+/** Все подзаголовки L1-раздела `ANSWERS` — черновики (хост-заготовка). */
+function answersAreDraft(content: TFdContent, l1: TFdLevel): boolean {
+  const subs = content.itemList.filter(
+    (it) => it.topic.level1?.title === l1.title && it.topic.level1.idx === l1.idx && it.topic.level2 !== null,
+  );
+  return subs.length > 0 && subs.every((it) => isDraft(it.topic));
+}
+
 /** FIX-раздел в режиме `fixMode: item`: ХОСТ формирует подзаголовок `## {ИМЯ} {N}`
  *  и все свойства (`fd-from`=роль, `fd-createdAt`=now, `fd-to:: AI.REVIEWER`,
  *  `fd-reply:: [[#<дуга>]]`) по адресу дуги; модель пишет только тело фикса.
@@ -398,6 +494,24 @@ export function buildCrash(errors: string[], rawAnswer?: string): string {
     out.push('', 'AI response that caused the errors:', '', fence, body, fence);
   }
   return out.join('\n');
+}
+
+/** Записать `# CRASH` в журнал атомарно (через `.tmp`). Единый путь для хост-ошибок,
+ *  останавливающих шаг (сбой роли, генерация ТЗ, валидация плана против БД, baseline):
+ *  факт падения должен быть виден в chat.md, а не только в консольном `errors`. */
+async function writeCrash(chatPath: string, journal: string, errors: string[]): Promise<void> {
+  const tmpPath = `${chatPath}.tmp`;
+  await writeFile(tmpPath, `${journal.trimEnd()}\n\n${buildCrash(errors)}\n`);
+  await rename(tmpPath, chatPath);
+}
+
+/** Записать детерминированный нетерминальный раздел хоста (вопросы человеку при
+ *  не-fatal ошибке сверки плана с БД) атомарно. Отличие от writeCrash: раздел НЕ
+ *  терминальный — следующий шаг читает его как обычную дугу и ждёт ответа человека. */
+async function writeHostSection(chatPath: string, journal: string, sectionText: string): Promise<void> {
+  const tmpPath = `${chatPath}.tmp`;
+  await writeFile(tmpPath, `${journal.trimEnd()}\n\n${sectionText.trim()}\n`);
+  await rename(tmpPath, chatPath);
 }
 
 /** Убрать L1-заголовки (`# …`) из ответа модели вне ```/~~~ fence. Для non-null секций
@@ -460,6 +574,18 @@ export function hasHeadings(text: string): boolean {
   return false;
 }
 
+/** Канон оформления QUESTIONS для LLM (null-кейс): каждый вопрос — отдельный
+ *  `## Q N`; все свойства проставляет ХОСТ — модель их не пишет. Домен она может
+ *  ПОДСКАЗАТЬ маркером `[fd-domain:: …]` (мягкая подсказка), но хост её валидирует:
+ *  невалидная/отсутствующая → general (HUMAN.GENERAL). */
+const QUESTIONS_PROMPT =
+  'If you write QUESTIONS (questions to a human): each question is a SEPARATE subsection `## Q N` (with a number). Do NOT write properties — the host stamps them: on `## Q N` that is `fd-from`/`fd-createdAt`/`fd-to`, and on the `# QUESTIONS` container also `fd-reply` (pointing at the arc you are answering). You may (optionally) hint the question domain with a property line `[fd-domain:: business|technical|general]` on `## Q N`: business — business logic/requirements, technical — DB schema/types/requisites, general — unclear whom to address. If the hint is invalid or missing — the host addresses it to HUMAN.GENERAL itself.';
+
+/** В свободном ходе (аналитик сам выбирает раздел) допустимы ТОЛЬКО два L1-типа.
+ *  Любой иной заголовок (DECISION, RESULT, NOTES и т.п.) — ошибка валидации и CRASH. */
+const FREE_MOVE_TYPES =
+  'Valid L1 headings for this move are ONLY `# ISSUE` or `# QUESTIONS`. No other section types exist — never invent headings like `# DECISION`, `# RESULT`, `# NOTES`; any other heading is a validation error and the run crashes. To hand the task over to the coder write `# ISSUE` with `fd-to:: AI.CODER`; to ask the human write `# QUESTIONS`. If several of your arcs (answers) are open, close ALL of them: list every open `#ANSWERS n#A m` in `fd-reply`.';
+
 /** Доп. контекст промпта хода (per-item FIX). */
 export interface TFdPromptOpts {
   /** `fixMode` из SPEC: `item` (по умолчанию) — один FIX на замечание (хост формирует заголовок/свойства); `bulk` — один FIX на все замечания. */
@@ -484,41 +610,42 @@ export function buildUserPrompt(
   opts?: TFdPromptOpts,
 ): string {
   const lines: string[] = [];
-  lines.push('Журнал таска (chat.md):');
+  lines.push('Task journal (chat.md):');
   lines.push('---');
   lines.push(journal);
   lines.push('---');
   lines.push('');
   if (section === 'FIX' && opts?.fixMode !== 'item') {
-    lines.push(`Следующий ход: роль «${role}» отвечает на ВСЕ открытые замечания ревью «${arcAddr.split('#')[0]}» сразу (одна секция на все замечания), а не на одну дугу.`);
+    lines.push(`Next move: role "${role}" answers ALL open findings of review "${arcAddr.split('#')[0]}" at once (one section for all findings), not a single arc.`);
   } else {
-    lines.push(`Следующий ход: роль «${role}» отвечает на дугу «${arcAddr}».`);
+    lines.push(`Next move: role "${role}" answers the arc "${arcAddr}".`);
   }
   if (section !== null) {
-    lines.push(`L1-заголовок «# ${section} ${l1Number}» и его свойства проставляет хост — ты их НЕ пиши, начинай сразу с содержимого.`);
+    lines.push(`The L1 heading "# ${section} ${l1Number}" and its properties are stamped by the host — do NOT write them, start directly with the content.`);
     if (section === 'CODE') {
-      lines.push('Напиши только тело раздела (обычные абзацы/списки, без заголовков).');
+      lines.push('Write only the section body (plain paragraphs/lists, no headings).');
     } else if (section === 'FIX') {
       if (opts?.fixMode === 'item') {
-        lines.push('Напиши только тело фикса для ЭТОГО одного замечания (обычные абзацы/списки, без заголовка «## …» и без свойств). Заголовок «## {ИМЯ} N» и все свойства (`fd-from`/`fd-createdAt`/`fd-to:: AI.REVIEWER`/`fd-reply`) проставит хост.');
+        lines.push('Write only the fix body for THIS one finding (plain paragraphs/lists, no "## …" heading and no properties). The "## {NAME} N" heading and all properties (`fd-from`/`fd-createdAt`/`fd-to:: AI.REVIEWER`/`fd-reply`) will be stamped by the host.');
       } else {
-        lines.push('Пиши вложенные заголовки: под каждое замечание из ревью — «## {ИМЯ} N» (тот же BUG/RISK/OTHER и номер, что в ревью) с телом и свойствами `[fd-to:: AI.REVIEWER] [fd-reply:: [[#<пункт ревью>]]]`. Поля `fd-from`/`fd-createdAt` НЕ пиши — их проставляет хост.');
+        lines.push('Write nested headings: for each review finding — "## {NAME} N" (same BUG/RISK/OTHER and number as in the review) with a body and properties `[fd-to:: AI.REVIEWER] [fd-reply:: [[#<review item>]]]`. Do NOT write `fd-from`/`fd-createdAt` — the host stamps them.');
       }
       if (opts?.fixReference !== undefined && opts.fixReference.trim() !== '') {
         lines.push('');
-        lines.push('Справка — предыдущие пункты этого ревью и твои ответы на них (контекст, НЕ задание; эти пункты уже закрыты, их не трогай):');
+        lines.push('Reference — previous items of this review and your replies to them (context, NOT a task; these items are already closed, do not touch them):');
         lines.push('---');
         lines.push(opts.fixReference);
         lines.push('---');
       }
     } else if (section === 'REVIEW') {
-      lines.push(`Если нашёл замечания — под каждое вложенный «## BUG N»/«## RISK N»/«## OTHER N» (только новые, не повторяй уже закрытые) с телом и свойствами \`[fd-to:: AI.CODER.SENIOR] [fd-reply:: [[#${arcAddr}]]]\`. Поля fd-from/fd-createdAt НЕ пиши — их проставляет хост. Если замечаний нет — коротко «замечаний нет» без fd-to (дальше решает человек: DONE или новый ISSUE).`);
+      lines.push(`If you found findings — for each one a nested "## BUG N"/"## RISK N"/"## OTHER N" (only new ones, do not repeat already closed ones) with a body and properties \`[fd-to:: AI.CODER.SENIOR] [fd-reply:: [[#${arcAddr}]]]\`. Do NOT write fd-from/fd-createdAt — the host stamps them. If there are no findings — briefly "no findings" without fd-to (the human then decides: DONE or a new ISSUE).`);
+      lines.push('Report only substantive defects: incorrect behavior, wrong results, broken constraints, correctness/security issues. Do NOT report marginal remarks — style, naming, formatting, wording, "nice-to-have" suggestions, or anything that does not affect correctness or stated requirements.');
       if (opts?.reviewAddrs !== undefined && opts.reviewAddrs.length > 1) {
-        lines.push(`Этот REVIEW закрывает несколько дуг к ревьюеру. Проверь ВСЕ входные объекты по этим дугам (${opts.reviewAddrs.map((a) => '«' + a + '»').join(', ')}) — замечания можно группировать, но ни одна дуга не должна остаться без вердикта.`);
+        lines.push(`This REVIEW closes several arcs to the reviewer. Check ALL input objects along these arcs (${opts.reviewAddrs.map((a) => '"' + a + '"').join(', ')}) — findings may be grouped, but no arc may be left without a verdict.`);
       }
       if (opts?.snapshotText !== undefined && opts.snapshotText.trim() !== '') {
         lines.push('');
-        lines.push('Актуальный снимок БД (post-change, после последних CODE/FIX) — ревьюируй именно его содержимое:');
+        lines.push('Current DB snapshot (post-change, after the latest CODE/FIX) — review exactly its content:');
         lines.push('---');
         lines.push(opts.snapshotText);
         lines.push('---');
@@ -527,13 +654,17 @@ export function buildUserPrompt(
   } else if (opts?.acceptAnswer !== undefined) {
     // Разбор ответа человека на вопрос (accept-политика канона): accept — только ровно `+`.
     if (opts.acceptAnswer) {
-      lines.push('Ответ человека на эту дугу — ровно `+` (детерминированный accept). Передай задание дальше (ISSUE), не переспрашивай.');
+      lines.push('The human answer on this arc is exactly `+` (deterministic accept). Pass the task forward — write `# ISSUE` with `fd-to:: AI.CODER` (the host takes it from here). Do not ask again.');
     } else {
-      lines.push('Ответ человека на эту дугу — НЕ `+`. Разбери его: замечания/правки → новая итерация QUESTIONS; фактическое согласие («да», «ок») → передай дальше (ISSUE); отказ → QUESTIONS к человеку (перескажи отказ; DONE поставит сам человек или даст новый ISSUE). Accept — только ровно `+`.');
+      lines.push('The human answer on this arc is NOT `+`. Process it: "remarks resolved" / "замечания устранены" (the human has fixed the spec) → pass forward (`# ISSUE` with `fd-to:: AI.CODER`); other remarks/edits → a new QUESTIONS iteration; actual agreement ("yes", "ok") → pass forward; rejection → QUESTIONS to the human (restate the rejection; the human sets DONE themselves or gives a new ISSUE). Accept is only exactly `+`.');
     }
-    lines.push('Раздел и свойства fd-to/fd-reply (на дуги-ответы) пиши сам; поля fd-from/fd-createdAt НЕ пиши — их проставляет хост.');
+    lines.push('Write the section and the fd-to/fd-reply properties (on answer arcs) yourself; do NOT write fd-from/fd-createdAt — the host stamps them.');
+    lines.push(QUESTIONS_PROMPT);
+    lines.push(FREE_MOVE_TYPES);
   } else {
-    lines.push('Раздел выбери сам (ISSUE → QUESTIONS или передача ISSUE дальше). Пиши заголовок раздела БЕЗ номера (номер проставит хост) и свойства fd-to/fd-reply (на дугу); поля fd-from/fd-createdAt НЕ пиши — их проставляет хост.');
+    lines.push('Choose the section yourself (ISSUE → QUESTIONS or pass the ISSUE forward). Write the section heading WITHOUT a number (the host stamps the number) and the fd-to/fd-reply properties (on the arc); do NOT write fd-from/fd-createdAt — the host stamps them.');
+    lines.push(QUESTIONS_PROMPT);
+    lines.push(FREE_MOVE_TYPES);
   }
   return lines.join('\n');
 }
@@ -679,18 +810,26 @@ async function generateKnowledgeCandidates(
   modelCfg: TFdModelRegistry,
   taskDir: string,
   journal: string,
+  warnings: string[],
 ): Promise<void> {
   const model = resolveRole(roleCfg, 'AI.ANALYST')?.model;
   if (model === undefined) return; // роль не настроена — пропускаем
   const provider = resolveModel(providerCfg, modelCfg, model);
   if (provider === null) return;
   const system = [
-    'Ты — AI.ANALYST в методологии flowdini.',
-    'По журналу таска собери заметки-кандидаты для долгосрочной базы знаний (knowledge): факты, решения, тонкости домена и причины решений, которые стоит сохранить отдельно от кода.',
-    'Формат: каждая заметка — заголовок `## {тема}` и 1–4 строки текста. Без вступлений. Если сохранять нечего — верни ровно `(пусто)`.',
+    'You are AI.ANALYST in the flowdini methodology.',
+    'From the task journal, collect candidate notes for the long-term knowledge base (knowledge): facts, decisions, domain subtleties and reasons behind decisions worth keeping separately from the code.',
+    'Format: each note is a heading `## {topic}` and 1–4 lines of text. No preamble. If there is nothing worth saving — return exactly `(пусто)`.',
   ].join('\n');
-  const user = `Журнал таска (chat.md):\n---\n${journal}\n---`;
-  const text = await runRole({ baseUrl: provider.baseUrl, apiKey: provider.apiKey, model: provider.vendorModel, system, user });
+  const user = `Task journal (chat.md):\n---\n${journal}\n---`;
+  const text = await runRole({
+    baseUrl: provider.baseUrl,
+    apiKey: provider.apiKey,
+    model: provider.vendorModel,
+    system,
+    user,
+    onUsage: makeRecorder(taskDir, 'AI.ANALYST', model, (m) => warnings.push(`price.csv: ${m}`)),
+  });
   const trimmed = text.trim();
   const target = join(taskDir, 'knowledge-candidates.md');
   const tmp = `${target}.tmp`;
@@ -698,20 +837,342 @@ async function generateKnowledgeCandidates(
   await rename(tmp, target);
 }
 
+/** AI.WRITER: из сырья (issue-draft.md + docx/xlsx/pdf/картинки) собрать первичный
+ *  вход журнала — chat.md с `# ISSUE 1` (AI.WRITER → AI.ANALYST). Без БД; тело
+ *  постановки пишет модель, заголовок и свойства — движок. */
+async function runWriter(
+  roleCfg: TFdRoleRegistry,
+  providerCfg: TFdProviderRegistry,
+  modelCfg: TFdModelRegistry,
+  taskDir: string,
+  warnings: string[],
+): Promise<string> {
+  const model = resolveRole(roleCfg, 'AI.WRITER')?.model;
+  if (model === undefined) {
+    throw new Error('role AI.WRITER: no model set in fd.role.yaml (needed to create chat.md from issue-draft.md)');
+  }
+  const provider = resolveModel(providerCfg, modelCfg, model);
+  if (provider === null) {
+    throw new Error(`role AI.WRITER: model ${model} is not bound to any provider`);
+  }
+  const raw = await ingestTask(taskDir);
+  warnings.push(...raw.warnings);
+  const system = [
+    'You are AI.WRITER in the flowdini methodology (the "raw-material absorber" role).',
+    'From the collected task raw material, compose the initial statement for the analyst: restate the essence fully and accurately, keep every detail and requirement from the raw material (names, entities, rules, mentioned tables/fields).',
+    'Return ONLY the statement body: plain text (paragraphs, `-`/`1.` lists), WITHOUT any markdown headings (`#`, `##`, `###`) and without `[fd-...]` property lines — the `# ISSUE 1` heading and properties will be added by the engine.',
+    'Do not ask clarifying questions and do not analyze — that is the analyst\'s job on the next step.',
+  ].join('\n');
+  const user = `Task raw material (issue-draft.md + extracted docx/xlsx/pdf/images):\n---\n${raw.text || '(no raw material)'}\n---`;
+  const body = await runRole({
+    baseUrl: provider.baseUrl,
+    apiKey: provider.apiKey,
+    model: provider.vendorModel,
+    system,
+    user,
+    onUsage: makeRecorder(taskDir, 'AI.WRITER', model, (m) => warnings.push(`price.csv: ${m}`)),
+  });
+  // Хост-защита: в теле ISSUE не должно быть markdown-заголовков (taskCheck считает
+  // L2-заголовок без номера ошибкой). Модель может вставить их вопреки промпту —
+  // схлопываем маркер `#` в жирный текст, не теряя содержимое.
+  const cleanBody = body
+    .split('\n')
+    .map((ln) => {
+      const m = ln.match(/^(#{1,6})\s+(.+?)\s*$/);
+      return m ? `**${m[2]}**` : ln;
+    })
+    .join('\n');
+  const createdAt = new Date().toISOString().replace(/\.\d+Z$/, 'Z');
+  return `# ISSUE 1\n[fd-from:: AI.WRITER] [fd-createdAt:: ${createdAt}] [fd-to:: AI.ANALYST]\n\n${cleanBody.trim()}\n`;
+}
+
+// === Канон перехода к разработке: два ТЗ-артефакта + подтверждение человеком ===
+// Когда аналитик готов передать задачу кодеру, хост детерминированно генерирует два
+// файла-артефакта (issue-dom.md — бизнес-ТЗ, issue-app.md — техТЗ с `## OBJECT n`),
+// затем задаёт человеку два вопроса-подтверждения. Передача кодеру (`# ISSUE` →
+// AI.CODER) допустима ТОЛЬКО после `+` на оба вопроса — ISSUE со ссылками
+// [[issue-dom]]/[[issue-app]] пишет сам хост (без LLM).
+
+const DOM_FILE = 'issue-dom.md';
+const APP_FILE = 'issue-app.md';
+/** Вопрос-подтверждение ссылается на файл ТЗ — это и есть его маркер. */
+const CONFIRM_LINK_RE = /\[\[issue-(?:dom|app)\]\]/;
+
+function specsExist(taskDir: string): boolean {
+  return existsSync(join(taskDir, DOM_FILE)) && existsSync(join(taskDir, APP_FILE));
+}
+
+/** Адреса `## Q n` ПОСЛЕДНЕГО блока QUESTIONS, чей текст ссылается на файлы ТЗ
+ *  (вопросы-подтверждения). Исторические подтверждения (отказ → новая итерация)
+ *  уже закрыты и не должны влиять на гейт — иначе один старый не-`+` ответ
+ *  навсегда заблокировал бы передачу кодеру. */
+export function confirmationQuestionAddrs(content: TFdContent): string[] {
+  let currentBlock: string[] = [];
+  let lastBlock: string[] = [];
+  for (const item of content.itemList) {
+    const l1 = item.topic.level1;
+    const l2 = item.topic.level2;
+    if (l1 !== null && l1.title === 'QUESTIONS' && item.topic.level2 === null) {
+      if (currentBlock.length > 0) lastBlock = currentBlock;
+      currentBlock = [];
+      continue;
+    }
+    if (l1 === null || l1.title !== 'QUESTIONS' || l2 === null || l2.title !== 'Q') continue;
+    if (item.text !== null && CONFIRM_LINK_RE.test(item.text)) currentBlock.push(topicAddr(item.topic));
+  }
+  if (currentBlock.length > 0) lastBlock = currentBlock;
+  return lastBlock;
+}
+
+/** Адрес `## A m` ответа человека на вопрос `qAddr` (`QUESTIONS n#Q k`), либо null. */
+export function answerAddrFor(content: TFdContent, qAddr: string): string | null {
+  for (const item of content.itemList) {
+    const l1 = item.topic.level1;
+    if (l1 === null || l1.title !== 'ANSWERS') continue;
+    const l2 = item.topic.level2;
+    if (l2 === null || l2.title !== 'A' || item.topic.level3 !== null) continue;
+    for (const v of topicFields(item.topic, 'fd-reply')) {
+      for (const raw of extractLinks(v)) {
+        const p = parseAddr(raw);
+        if (p !== null && p.filePath === '' && p.parts.join('#') === qAddr) return topicAddr(item.topic);
+      }
+    }
+  }
+  return null;
+}
+
+/** Все вопросы-подтверждения отвечены `+` (канон: только тогда передаём кодеру). */
+export function confirmationsAccepted(content: TFdContent): boolean {
+  const qs = confirmationQuestionAddrs(content);
+  if (qs.length === 0) return false;
+  for (const q of qs) {
+    const a = answerAddrFor(content, q);
+    if (a === null) return false;
+    if (acceptOf(content, a) !== true) return false;
+  }
+  return true;
+}
+
+/** Раздел от LLM — это передача кодеру: L1 `# ISSUE` с `fd-to`, покрывающим AI.CODER. */
+export function isCoderHandoff(sectionText: string): boolean {
+  const parsed = textToStructure(sectionText, true);
+  for (const item of parsed.itemList) {
+    const l1 = item.topic.level1;
+    if (l1 === null || l1.title !== 'ISSUE' || item.topic.level2 !== null) continue;
+    if (topicFields(item.topic, 'fd-to').some((r) => roleCovers('AI.CODER', r))) return true;
+  }
+  return false;
+}
+
+/** Перехват свободного хода: модель САМА написала передачу кодеру (ISSUE → AI.CODER).
+ *  НЕ срабатывает, когда ISSUE — это уже детерминированная передача от detHandoff
+ *  (после `+`/`+`): иначе хост повторно сгенерировал бы ТЗ и вопросы-подтверждения
+ *  и зациклился бы на одном и том же подтверждении. */
+export function shouldGenerateTaskSpecs(
+  detHandoff: string | null,
+  section: string | null,
+  dryRun: boolean | undefined,
+  entry: string,
+  specsReady: boolean,
+): boolean {
+  // Генерация ТЗ — только на ПЕРВУЮ передачу кодеру (`!specsReady`): если файлы уже
+  // есть (после цикла «правка → исправил» или повторного `+`/`+`), перегенерация
+  // затрёт правку человека. detHandoff (хост уже написал передачу) тоже не перехватываем.
+  return detHandoff === null && section === null && !dryRun && !specsReady && isCoderHandoff(entry);
+}
+
+/** Текст вопроса-подтверждения (контент — на языке проекта, разметка — не переводится). */
+function confirmationText(kind: 'dom' | 'app', language: string | undefined): string {
+  if ((language ?? 'ru') !== 'ru') {
+    return kind === 'dom'
+      ? 'The business specification is ready in [[issue-dom]]. Any objections? If it looks good, reply with just `+`.'
+      : 'The technical specification is ready in [[issue-app]]. Any objections? If it looks good, reply with just `+`.';
+  }
+  return kind === 'dom'
+    ? 'Аналитическое ТЗ подготовлено в файле [[issue-dom]]. Есть ли замечания? Если всё устраивает — в ответе просто пришлите `+`.'
+    : 'Техническое задание подготовлено в файле [[issue-app]]. Есть ли замечания? Если всё устраивает — в ответе просто пришлите `+`.';
+}
+
+/** Детерминированные вопросы-подтверждения (`# QUESTIONS n`, 2 вопроса) от хоста.
+ *  `replyAddrs` — ВСЕ открытые дуги, которые эта передача закрывает (как в каноне:
+ *  QUESTIONS закрывает все ответы текущей итерации, а не только входную дугу). */
+export function buildConfirmationQuestions(
+  content: TFdContent,
+  replyAddrs: string[],
+  now: () => Date,
+  language?: string,
+): string {
+  const qIdx = nextL1Number(content, 'QUESTIONS');
+  const stamp = nowStamp(now);
+  const replies = replyAddrs.map((a) => `[[#${a}]]`).join(' ');
+  return [
+    `# QUESTIONS ${qIdx}`,
+    `[fd-from:: AI.ANALYST] [fd-createdAt:: ${stamp}] [fd-reply:: ${replies}]`,
+    '',
+    '## Q 1',
+    `[fd-from:: AI.ANALYST] [fd-createdAt:: ${stamp}] [fd-to:: HUMAN.ANALYST]`,
+    '',
+    confirmationText('dom', language),
+    '',
+    '## Q 2',
+    `[fd-from:: AI.ANALYST] [fd-createdAt:: ${stamp}] [fd-to:: HUMAN.CODER]`,
+    '',
+    confirmationText('app', language),
+    '',
+  ].join('\n');
+}
+
+/** Детерминированный ISSUE-передача кодеру после `+`/`+`: тело — только ссылки на ТЗ. */
+export function buildIssueHandoff(content: TFdContent, now: () => Date, language?: string): string {
+  const issueIdx = nextL1Number(content, 'ISSUE');
+  const stamp = nowStamp(now);
+  const openAddrSet = new Set(openArcs(content).map((a) => a.addr));
+  const replies = confirmationQuestionAddrs(content)
+    .map((q) => answerAddrFor(content, q))
+    .filter((a): a is string => a !== null)
+    .filter((a) => openAddrSet.has(a))
+    .map((a) => `[[#${a}]]`)
+    .join(' ');
+  const body = (language ?? 'ru') !== 'ru'
+    ? 'Specifications confirmed by the human. The task is in [[issue-dom]] and [[issue-app]]. Proceed.'
+    : 'ТЗ подтверждены человеком. Задание — в файлах [[issue-dom]] и [[issue-app]]. Приступай.';
+  return [
+    `# ISSUE ${issueIdx}`,
+    `[fd-from:: AI.ANALYST] [fd-createdAt:: ${stamp}] [fd-to:: AI.CODER] [fd-reply:: ${replies}]`,
+    '',
+    body,
+    '',
+  ].join('\n');
+}
+
+/** Детерминированные вопросы человеку при НЕ-fatal ошибке сверки плана с БД
+ *  (неверная БД/объект/kind в issue-app.md — это правка ТЗ, её делает только человек).
+ *  Хост пишет `# QUESTIONS n` от КОДЕРА (`fd-from:: AI.CODER`) с одним `## Q 1` →
+ *  HUMAN.CODER, в теле — перечень ошибок и просьба исправить; БЕЗ LLM-аналитика.
+ *  `fd-from:: AI.CODER` обязателен: только ответ адресата (`AI.CODER`) закрывает входную
+ *  дугу `ISSUE n → AI.CODER` (иначе кодер после правки ТЗ снова получит ту же ISSUE,
+ *  а ответ человека навсегда останется открытой дугой к аналитику). */
+export function buildCrashQuestions(
+  content: TFdContent,
+  now: () => Date,
+  errors: string[],
+  inputArc: string,
+  language?: string,
+): string {
+  const qIdx = nextL1Number(content, 'QUESTIONS');
+  const stamp = nowStamp(now);
+  const list = errors.map((e) => `- ${e}`).join('\n');
+  const body = (language ?? 'ru') !== 'ru'
+    ? `The coder returned an error — the spec (issue-app.md) may need a fix. Coder's message:\n\n${list}\n\nCheck and fix it, then reply "remarks resolved".`
+    : `Кодер вернул ошибку — возможно, нужно изменить ТЗ (issue-app.md). Сообщение кодера:\n\n${list}\n\nПроверьте и исправьте, затем ответьте «замечания устранены».`;
+  return [
+    `# QUESTIONS ${qIdx}`,
+    `[fd-from:: AI.CODER] [fd-createdAt:: ${stamp}] [fd-reply:: [[#${inputArc}]]]`,
+    '',
+    '## Q 1',
+    `[fd-from:: AI.CODER] [fd-createdAt:: ${stamp}] [fd-to:: HUMAN.CODER]`,
+    '',
+    body,
+    '',
+  ].join('\n');
+}
+
+/** Генерация двух ТЗ-артефактов аналитиком (2 вызова LLM, без БД), запись в taskDir.
+ *  issue-app.md строго валидируется движком (taskCheck: `## OBJECT n` + obj-*), поэтому
+ *  промпт фиксирует формат с примером; расхождение → fail-closed CRASH на валидации. */
+async function generateTaskSpecs(
+  roleCfg: TFdRoleRegistry,
+  providerCfg: TFdProviderRegistry,
+  modelCfg: TFdModelRegistry,
+  taskDir: string,
+  journal: string,
+  language: string | undefined,
+  warnings: string[],
+): Promise<void> {
+  const role = 'AI.ANALYST';
+  const model = resolveRole(roleCfg, role)?.model;
+  if (model === undefined) throw new Error('AI.ANALYST: no model set in fd.role.yaml');
+  const provider = resolveModel(providerCfg, modelCfg, model);
+  if (provider === null) throw new Error(`AI.ANALYST: model ${model} is not bound to any provider`);
+  const onUsage = makeRecorder(taskDir, role, model, (m) => warnings.push(`price.csv: ${m}`));
+  const lang = language ?? 'ru';
+
+  const domSystem = [
+    'You are AI.ANALYST in the flowdini methodology.',
+    'Write the business specification (issue-dom.md): what the human wants, in business terms — goals, scope, acceptance criteria, constraints, "what NOT to do".',
+    'This document is read by a business analyst. Describe ONLY the business need, NOT the technical implementation.',
+    'FORBIDDEN in issue-dom.md (all of it belongs in issue-app.md for the coder):',
+    '- physical database object names, table names, column names, field names, schema names;',
+    '- data types, engines, SQL terms (view, procedure, function, trigger, index, materialized, PRIMARY KEY, JOIN, GROUP BY, etc.);',
+    '- the chosen implementation form (e.g. "a view in MSSQL") or any "do not create a procedure/function instead" constraints.',
+    'Refer to entities and fields by their BUSINESS meaning only ("warehouse", "product", "quantity on hand", "warehouse code", "product name"), never by their database identifiers.',
+    `Language: ${lang}. Plain prose and bullet lists ONLY. NO markdown headings (#), NO fd-* properties, NO [[links]].`,
+  ].join('\n');
+  const domText = (
+    await runRole({ baseUrl: provider.baseUrl, apiKey: provider.apiKey, model: provider.vendorModel, system: domSystem, user: journal, onUsage })
+  ).trim();
+  await writeFile(join(taskDir, DOM_FILE), domText + '\n');
+
+  const appSystem = [
+    'You are AI.ANALYST in the flowdini methodology.',
+    'Write the technical specification (issue-app.md) for AI.CODER, based on the business spec (issue-dom.md).',
+    'EXACT format (machine-validated — deviating breaks the run):',
+    '',
+    '# ISSUE 1',
+    '',
+    '## OBJECT 1',
+    '[fd-from:: AI.ANALYST] [fd-createdAt:: <ISO-8601 UTC, no milliseconds>] [fd-to:: AI.CODER] [obj-kind:: <procedure|function|view>] [obj-action:: <create|edit>] [obj-path:: <db.schema.name>]',
+    '',
+    '<what this object must do, in prose>',
+    '',
+    '## OBJECT 2',
+    '... (one "## OBJECT N" per database object, N = 1, 2, 3 ...)',
+    '',
+    'Rules:',
+    '- obj-kind is one of: procedure, function, view.',
+    '- obj-action is exactly "create" (object does not exist yet) or "edit" (object exists).',
+    '- obj-path is db.schema.name (no empty segments, no spaces).',
+    '- Each OBJECT declares exactly one obj-kind, one obj-action, one or more obj-path.',
+    '- Headings ALWAYS numbered: "# ISSUE 1", "## OBJECT N".',
+    '- NO [[links]], no sections beyond OBJECTs.',
+    `Language of prose: ${lang}.`,
+  ].join('\n');
+  const appUser = `${journal}\n\n--- Business specification (issue-dom.md) ---\n${domText}`;
+  const appText = (
+    await runRole({ baseUrl: provider.baseUrl, apiKey: provider.apiKey, model: provider.vendorModel, system: appSystem, user: appUser, onUsage })
+  ).trim();
+  await writeFile(join(taskDir, APP_FILE), appText + '\n');
+}
+
 export async function run(opts: TFdRunOptions): Promise<TFdRunResult> {
   const chatPath = join(opts.taskDir, CHAT_FILE);
   const knowledgeRoot = opts.knowledgeRoot ?? opts.taskDir;
+  const knowledge = new KnowledgeService(knowledgeRoot);
   const connection = opts.connection ?? 'mssql';
-  const maxSteps = opts.maxSteps ?? 20;
+  const maxSteps = opts.maxSteps ?? 1;
   // `run()` — публичный API: лимит шагов обязан быть целым >= 1, иначе цикл ведёт
   // себя недетерминированно (дробный maxSteps даёт лишний проход).
   if (!Number.isInteger(maxSteps) || maxSteps < 1) {
     throw new Error(`maxSteps must be an integer >= 1, got ${JSON.stringify(maxSteps)}`);
   }
   const fixMode = opts.spec.fixMode ?? 'item';
+  const wantSkeleton = opts.spec.answersSkeleton === true;
   const result: TFdRunResult = { steps: 0, stoppedFor: null, errors: [], warnings: [], hitMaxSteps: false, drySections: [], dryWarnings: [] };
 
-  let journal = await readFile(chatPath, 'utf8');
+  let journal: string;
+  if (!existsSync(chatPath)) {
+    // Первичный вход: журнала ещё нет — AI.WRITER собирает его из сырья
+    // (issue-draft.md + docx/xlsx/pdf/картинки). dry-run журнал не пишет.
+    if (opts.dryRun === true) {
+      result.errors.push('chat.md not found — AI.WRITER would create it (dry-run does not write the journal)');
+      return result;
+    }
+    journal = await runWriter(opts.role, opts.provider, opts.model, opts.taskDir, result.warnings);
+    await writeFile(chatPath, journal);
+    result.steps += 1;
+  } else {
+    journal = await readFile(chatPath, 'utf8');
+  }
   let content = textToStructure(journal, true);
 
   // C4: пред-проверка исходного состояния — не начинаем писать поверх уже битого
@@ -733,7 +1194,10 @@ export async function run(opts: TFdRunOptions): Promise<TFdRunResult> {
     return result;
   }
 
-  for (let i = 0; i < maxSteps; i++) {
+  // Лимит шагов = общий бюджет прогона: шаг AI.WRITER (создание chat.md) тратит его
+  // наравне с ролями цикла, поэтому при maxSteps=1 первый запуск делает ТОЛЬКО разбор
+  // драфта, а каждый следующий запуск — ровно один шаг цикла.
+  for (let i = result.steps; i < maxSteps; i++) {
     const step = nextStep(content);
     if (step === null) {
       // Движок останавливает на CRASH так же, как на DONE; здесь различаем причину.
@@ -777,10 +1241,21 @@ export async function run(opts: TFdRunOptions): Promise<TFdRunResult> {
       result.errors.push(`role ${role}: model ${model} is not bound to any provider`);
       break;
     }
+    // Канон: когда оба вопроса-подтверждения отвечены `+`, хост сам пишет передачу
+    // кодеру (ISSUE со ссылками на ТЗ) — без вызова модели. Срабатывает только на
+    // свободном ходе аналитика (ANSWERS → AI.ANALYST) при сгенерированных ТЗ-файлах.
+    const detHandoff =
+      step.section === null &&
+      !opts.dryRun &&
+      roleCovers('AI.ANALYST', role) &&
+      specsExist(opts.taskDir) &&
+      confirmationsAccepted(content)
+        ? buildIssueHandoff(content, now, opts.spec.language)
+        : null;
     const gate = step.section === 'REVIEW' && gateDue(content, opts.spec);
     let system: string;
     try {
-      system = await buildSystemPrompt(role, model, allowNames, brief.budget, brief.context, brief.knowledge, knowledgeRoot, gate, opts.db !== undefined ? connection : null);
+      system = await buildSystemPrompt(role, model, allowNames, brief.budget, brief.context, brief.knowledge, knowledge, gate, opts.db !== undefined ? connection : null, opts.spec.language);
     } catch (e) {
       result.errors.push(String((e as Error)?.message ?? e));
       break;
@@ -819,38 +1294,46 @@ export async function run(opts: TFdRunOptions): Promise<TFdRunResult> {
       snapshotText: snapshotText ?? undefined,
       reviewAddrs: step.section === 'REVIEW' ? reviewAddrs : undefined,
     });
-    let tools: TFdDbTool[] | undefined;
+    let dbTools: TFdDbTool[] = [];
     try {
-      tools = roleTools(allowNames, role, opts.db);
+      dbTools = roleTools(allowNames, role, opts.db) ?? [];
     } catch (e) {
       result.errors.push(String((e as Error)?.message ?? e));
       break;
     }
-    const allowedTools = new Set((tools ?? []).map((t) => t.name));
+    // Инструменты агента = БД-инструменты роли (fd.role.yaml db.allow-tool) + grep по
+    // knowledge (доступен ВСЕМ ролям: селекция ограничивает врезку, а не доступ).
+    const tools: TFdTool[] = [...dbTools, ...knowledge.tools];
+    const dbAllowed = new Set(dbTools.map((t) => t.name));
     // budget.maxTurns (SPEC) — лимит tool-calling ходов на шаг роли; иначе 8 (по умолчанию).
     const budgetTurns = brief.budget?.maxTurns;
     const maxTurns = typeof budgetTurns === 'number' && Number.isInteger(budgetTurns) && budgetTurns >= 1 ? budgetTurns : undefined;
-    const callTool = opts.db !== undefined
-      ? async (n: string, a: Record<string, unknown>) => {
-          // Защита: агент может вызвать только инструменты своей роли (fd.db.yaml allow).
-          const verdict = toolCallVerdict(n, allowedTools, opts.dryRun === true);
-          if (verdict === 'forbid') {
-            if (opts.dryRun) {
-              // dry-run: не бросаем (иначе catch запишет CRASH в журнал), а фиксируем
-              // недозволенный вызов для вывода и даём агенту дописать раздел.
-              result.dryWarnings.push(`${n} (role ${role})`);
-              return JSON.stringify({ ok: false, forbidden: true, note: `tool ${n} is not allowed for role ${role}` });
-            }
-            // Недозволенный вызов в обычном прогоне: оставляем след + сообщаем агенту.
-            result.warnings.push(`${n} (role ${role})`);
-            throw new Error(`tool ${n} is not allowed for role ${role}`);
-          }
-          if (verdict === 'skip') {
-            return JSON.stringify({ ok: true, skipped: true, note: 'dry-run: DB unchanged' });
-          }
-          return opts.db!.call(n, a);
+    const callTool = async (n: string, a: Record<string, unknown>) => {
+      // searchKnowledge — чтение без side-effect, разрешено всем ролям и в dry-run.
+      if (n === 'searchKnowledge') {
+        return knowledge.call(n, a);
+      }
+      if (opts.db === undefined) {
+        throw new Error(`tool ${n}: no DB client is set`);
+      }
+      // Защита: агент может вызвать только инструменты своей роли (fd.role.yaml db.allow-tool).
+      const verdict = toolCallVerdict(n, dbAllowed, opts.dryRun === true);
+      if (verdict === 'forbid') {
+        if (opts.dryRun) {
+          // dry-run: не бросаем (иначе catch запишет CRASH в журнал), а фиксируем
+          // недозволенный вызов для вывода и даём агенту дописать раздел.
+          result.dryWarnings.push(`${n} (role ${role})`);
+          return JSON.stringify({ ok: false, forbidden: true, note: `tool ${n} is not allowed for role ${role}` });
         }
-      : undefined;
+        // Недозволенный вызов в обычном прогоне: оставляем след + сообщаем агенту.
+        result.warnings.push(`${n} (role ${role})`);
+        throw new Error(`tool ${n} is not allowed for role ${role}`);
+      }
+      if (verdict === 'skip') {
+        return JSON.stringify({ ok: true, skipped: true, note: 'dry-run: DB unchanged' });
+      }
+      return opts.db.call(n, a);
+    };
 
     // Пре-проверка плана кодера (OBJECT в issue-app.md): create ⇒ объекта ещё нет,
     // edit ⇒ есть, тип в БД совпадает. Только при ПЕРВОМ входе кодера (в журнале ещё
@@ -862,7 +1345,23 @@ export async function run(opts: TFdRunOptions): Promise<TFdRunResult> {
         // чтобы после исправления плана baseline переснялся по-новому.
         const valErrs = await validateDbObject(plan, makeLookup(opts.db, connection));
         if (valErrs.length > 0) {
-          result.errors.push(...valErrs.map((e) => `${e.objPath}: ${e.error}`));
+          const msgs = valErrs.map((e) => `${e.objPath}: ${e.error}`);
+          result.errors.push(...msgs);
+          const fatal = valErrs.some((e) => e.fatal === true);
+          if (fatal) {
+            // Инфраструктурный сбой (БД недоступна/сбой адаптера) — терминальный CRASH:
+            // человек/аналитик это данными задачи не починят.
+            await writeCrash(chatPath, journal, msgs);
+          } else {
+            // Ошибка плана (ТЗ), не инфраструктура: хост детерминированно спрашивает
+            // человека (правку issue-app.md делает только человек), БЕЗ LLM-аналитика.
+            let questions = buildCrashQuestions(content, now, msgs, step.arc.addr, opts.spec.language);
+            if (wantSkeleton) {
+              const skel = answersSkeleton(questions, content, now);
+              if (skel !== null) questions = `${questions.trim()}\n\n${skel}`;
+            }
+            await writeHostSection(chatPath, journal, questions);
+          }
           break;
         }
         // Baseline «до всех изменений»: один раз, при первом входе кодера (план уже
@@ -883,6 +1382,7 @@ export async function run(opts: TFdRunOptions): Promise<TFdRunResult> {
             const defs = await snapshotDefinitions(existing, makeGetDefinition(opts.db, connection), baselineErrors);
             if (baselineErrors.length > 0) {
               result.errors.push(...baselineErrors);
+              await writeCrash(chatPath, journal, baselineErrors);
               break;
             }
             await captureSnapshot(opts.taskDir, 'baseline', defs);
@@ -895,7 +1395,9 @@ export async function run(opts: TFdRunOptions): Promise<TFdRunResult> {
             try {
               manifest = JSON.parse(baselineManifest) as { objects?: Array<{ objPath?: string }> };
             } catch {
-              result.errors.push('baseline manifest.json is unreadable — delete snapshots/baseline/ and restart');
+              const msg = 'baseline manifest.json is unreadable — delete snapshots/baseline/ and restart';
+              result.errors.push(msg);
+              await writeCrash(chatPath, journal, [msg]);
               break;
             }
             const manifestPaths = new Set((manifest.objects ?? []).map((o) => o.objPath).filter((p) => p !== undefined && p.trim() !== '') as string[]);
@@ -914,7 +1416,9 @@ export async function run(opts: TFdRunOptions): Promise<TFdRunResult> {
     }
 
     let sectionText: string;
-    try {
+    if (detHandoff !== null) {
+      sectionText = detHandoff;
+    } else try {
       sectionText = await runRole({
         baseUrl: provider.baseUrl,
         apiKey: provider.apiKey,
@@ -924,6 +1428,9 @@ export async function run(opts: TFdRunOptions): Promise<TFdRunResult> {
         tools,
         callTool,
         maxTurns,
+        onUsage: opts.dryRun
+          ? undefined
+          : makeRecorder(opts.taskDir, role, model, (m) => result.warnings.push(`price.csv: ${m}`)),
       });
     } catch (err) {
       const msg = `${role}: ${err instanceof Error ? err.message : String(err)}`;
@@ -933,9 +1440,7 @@ export async function run(opts: TFdRunOptions): Promise<TFdRunResult> {
         result.errors.push(msg);
         break;
       }
-      const tmpPath = `${chatPath}.tmp`;
-      await writeFile(tmpPath, `${journal.trimEnd()}\n\n${buildCrash([msg])}\n`);
-      await rename(tmpPath, chatPath);
+      await writeCrash(chatPath, journal, [msg]);
       result.errors.push(msg);
       break;
     }
@@ -951,16 +1456,49 @@ export async function run(opts: TFdRunOptions): Promise<TFdRunResult> {
     // reviewAddrs вычислен выше (до промпта, R9): REVIEW закрывает все совместимые
     // открытые дуги CODE/FIX к текущему ревьюеру одним разделом (список fd-reply).
     let entry: string;
+    let qErrors: string[] = [];
     if (step.section === 'FIX' && fixMode === 'item') {
       entry = stampFixItem(sanitized.trim(), role, l1Number, step.arc.addr, now);
     } else if (step.section === 'CODE') {
       entry = `${stampHeader('CODE', role, l1Number, [step.arc.addr], now)}${sanitized.trim()}`;
     } else {
-      entry = `${stampHeader(step.section, role, l1Number, reviewAddrs, now)}${stampRoleFields(sanitized, role, now).trim()}`;
+      const stamped = stampRoleFields(sanitized, role, now).trim();
+      const q = stampQuestions(stamped, role, now, step.section === null ? step.arc.addr : undefined);
+      qErrors = q.errors;
+      entry = `${stampHeader(step.section, role, l1Number, reviewAddrs, now)}${q.text.trim()}`;
+    }
+
+    // Канон: свободный ход модели, адресованный кодеру (ISSUE → AI.CODER), хост
+    // превращает в генерацию двух ТЗ-файлов + вопросы-подтверждения человеку.
+    // Передача кодеру допустима только после `+`/`+` — ISSUE со ссылками пишет сам
+    // хост (detHandoff выше), поэтому сюда модель при подтверждении не доходит.
+    if (shouldGenerateTaskSpecs(detHandoff, step.section, opts.dryRun, entry, specsExist(opts.taskDir))) {
+      try {
+        await generateTaskSpecs(opts.role, opts.provider, opts.model, opts.taskDir, journal, opts.spec.language, result.warnings);
+      } catch (e) {
+        const msg = String((e as Error)?.message ?? e);
+        await writeCrash(chatPath, journal, [msg]);
+        result.errors.push(msg);
+        break;
+      }
+      // Все открытые дуги, адресованные аналитику — их передача кодеру закрывает разом
+      // (как в каноне: QUESTIONS закрывает все ответы текущей итерации).
+      const analystArcs = openArcs(content)
+        .filter((a) => a.to.some((r) => roleCovers('AI.ANALYST', r)))
+        .map((a) => a.addr);
+      entry = buildConfirmationQuestions(content, analystArcs.length > 0 ? analystArcs : [step.arc.addr], now, opts.spec.language);
+    }
+
+    // answers-skeleton: к QUESTIONS хост дописывает заготовку ANSWERS (пустые
+    // `## A n` с fd-state:: draft) — человеку останется тело + снятие draft.
+    if (wantSkeleton) {
+      const skel = answersSkeleton(entry, content, now);
+      if (skel !== null) entry = `${entry.trim()}\n\n${skel}`;
     }
 
     // dry-run: раздел не пишем в журнал — отдаём текстом наружу и выходим.
     if (opts.dryRun) {
+      if (qErrors.length > 0) result.dryWarnings.push(...qErrors);
       result.drySections.push(entry.trim());
       break;
     }
@@ -971,13 +1509,23 @@ export async function run(opts: TFdRunOptions): Promise<TFdRunResult> {
     // (override), журнал на диске ещё не тронут. Битый раздел в журнал не попадает.
     content = textToStructure(candidate, true);
     let errs: Array<{ relativeFileName: string; error: string }> = [];
+    // QUESTIONS-адресация: невалидный/отсутствующий маркер fd-domain или неканоничный
+    // подзаголовок — fail-closed (вопрос без адресата не публикуем).
+    if (qErrors.length > 0) {
+      errs.push(...qErrors.map((e) => ({ relativeFileName: CHAT_FILE, error: e })));
+    }
     // R4: свободный ход обязан дать РОВНО один новый L1 допустимого типа (ISSUE/QUESTIONS)
     // и закрыть входную дугу — иначе ход засчитан без нового раздела/прогресса и та же
     // дуга вернётся следующим шагом. `steps++` считает состоявшийся переход, не структуру.
     if (step.section === null) {
       const before = level1List(textToStructure(journal, true));
       const after = level1List(content);
-      const added = after.filter((l) => !before.some((b) => b.title === l.title && b.idx === l.idx));
+      let added = after.filter((l) => !before.some((b) => b.title === l.title && b.idx === l.idx));
+      // answers-skeleton: ход QUESTIONS дополнительно даёт хост-заготовку `# ANSWERS`
+      // (все подтопики draft) — это не раздел-прогресс, в счёт не идёт.
+      if (wantSkeleton) {
+        added = added.filter((l) => !(l.title === 'ANSWERS' && answersAreDraft(content, l)));
+      }
       if (added.length !== 1) {
         errs.push({ relativeFileName: CHAT_FILE, error: `free move: expected exactly one new L1 section, got ${added.length}` });
       } else if (added[0].title !== 'ISSUE' && added[0].title !== 'QUESTIONS') {
@@ -1055,7 +1603,7 @@ export async function run(opts: TFdRunOptions): Promise<TFdRunResult> {
   if (!opts.dryRun && l1s.length > 0 && l1s[l1s.length - 1].title === 'DONE') {
     if ((await readIfExists(join(opts.taskDir, 'knowledge-candidates.md'))) === null) {
       try {
-        await generateKnowledgeCandidates(opts.role, opts.provider, opts.model, opts.taskDir, journal);
+        await generateKnowledgeCandidates(opts.role, opts.provider, opts.model, opts.taskDir, journal, result.warnings);
       } catch {
         // пропускаем: knowledge-candidates — не критично для результата таска
       }
