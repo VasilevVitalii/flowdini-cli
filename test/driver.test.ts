@@ -25,6 +25,7 @@ import {
   confirmationQuestionAddrs,
   answerAddrFor,
   confirmationsAccepted,
+  confirmationsPending,
   isCoderHandoff,
   shouldGenerateTaskSpecs,
   buildConfirmationQuestions,
@@ -908,6 +909,52 @@ describe('канон: ТЗ-артефакты и подтверждение', ()
     it('ответы неполные → false', () => {
       const j = confirmedJournal.split('\n## A 2')[0];
       expect(confirmationsAccepted(textToStructure(j, true))).toBe(false);
+    });
+  });
+
+  describe('confirmationsPending', () => {
+    it('подтверждения `+` и ответы ещё открыты → true', () => {
+      expect(confirmationsPending(textToStructure(confirmedJournal, true))).toBe(true);
+    });
+
+    it('после ISSUE-передачи кодеру ответы закрыты → false, хотя confirmationsAccepted остаётся true', () => {
+      // После `+`/`+` хост пишет передачу (ISSUE 2) с fd-reply на ANSWERS 3#A 1/A 2 —
+      // дуги закрываются. Гейт передачи обязан смотреть на открытость, а не только на `+`.
+      const handoff = buildIssueHandoff(textToStructure(confirmedJournal, true), now, 'ru');
+      const j = `${confirmedJournal}\n\n${handoff}\n`;
+      const c = textToStructure(j, true);
+      expect(confirmationsAccepted(c)).toBe(true);
+      expect(confirmationsPending(c)).toBe(false);
+    });
+
+    it('crash-ответ после `+`/`+` не даёт повторной передачи (регрессия)', () => {
+      // Полный сценарий: подтверждение → передача кодеру (ISSUE 2) → кодер падает с
+      // вопросом (QUESTIONS 4 от AI.CODER) → человек отвечает (ANSWERS 4 → AI.ANALYST).
+      // confirmationsAccepted остаётся true (старые `+` в журнале), но подтверждения
+      // давно закрыты ISSUE 2 — повторного detHandoff быть не должно.
+      const handoff = buildIssueHandoff(textToStructure(confirmedJournal, true), now, 'ru');
+      const j = [
+        confirmedJournal,
+        handoff,
+        '# QUESTIONS 4',
+        '[fd-from:: AI.CODER] [fd-createdAt:: 2026-11-23T11:00:00Z] [fd-reply:: [[#ISSUE 2]]]',
+        '',
+        '## Q 1',
+        '[fd-from:: AI.CODER] [fd-createdAt:: 2026-11-23T11:00:00Z] [fd-to:: HUMAN.CODER]',
+        '',
+        'Кодер вернул ошибку: объект не найден. Исправьте ТЗ, затем ответьте «замечания устранены».',
+        '',
+        '# ANSWERS 4',
+        '',
+        '## A 1',
+        '[fd-from:: HUMAN.CODER] [fd-createdAt:: 2026-11-23T11:05:00Z] [fd-to:: AI.ANALYST] [fd-reply:: [[#QUESTIONS 4#Q 1]]]',
+        '',
+        'исправил ТЗ, там было неправильно указано название БД.',
+        '',
+      ].join('\n');
+      const c = textToStructure(j, true);
+      expect(confirmationsAccepted(c)).toBe(true);
+      expect(confirmationsPending(c)).toBe(false);
     });
   });
 

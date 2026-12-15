@@ -953,6 +953,21 @@ export function confirmationsAccepted(content: TFdContent): boolean {
   return true;
 }
 
+/** Подтверждения `+`/`+` ещё не потреблены передачей кодеру: ответы-подтверждения
+ *  (`ANSWERS n#A m` на вопросы-подтверждения) всё ещё ОТКРЫТЫ. ISSUE-передача кодеру
+ *  (detHandoff → buildIssueHandoff) закрывает эти дуги fd-reply; после неё
+ *  `confirmationsAccepted` остаётся true (журнал неизменен), поэтому гейт передачи
+ *  нельзя вешать на него одного — иначе crash-ответ человека ПОСЛЕ `+`/`+` даст
+ *  дубль передачи с пустым fd-reply, а аналитик так и не разберёт ответ. */
+export function confirmationsPending(content: TFdContent): boolean {
+  if (!confirmationsAccepted(content)) return false;
+  const openSet = new Set(openArcs(content).map((a) => a.addr));
+  return confirmationQuestionAddrs(content)
+    .map((q) => answerAddrFor(content, q))
+    .filter((a): a is string => a !== null)
+    .every((a) => openSet.has(a));
+}
+
 /** Раздел от LLM — это передача кодеру: L1 `# ISSUE` с `fd-to`, покрывающим AI.CODER. */
 export function isCoderHandoff(sectionText: string): boolean {
   const parsed = textToStructure(sectionText, true);
@@ -1241,15 +1256,18 @@ export async function run(opts: TFdRunOptions): Promise<TFdRunResult> {
       result.errors.push(`role ${role}: model ${model} is not bound to any provider`);
       break;
     }
-    // Канон: когда оба вопроса-подтверждения отвечены `+`, хост сам пишет передачу
-    // кодеру (ISSUE со ссылками на ТЗ) — без вызова модели. Срабатывает только на
-    // свободном ходе аналитика (ANSWERS → AI.ANALYST) при сгенерированных ТЗ-файлах.
+    // Канон: когда оба вопроса-подтверждения отвечены `+` и эти ответы ещё ОТКРЫТЫ
+    // (не съедены предыдущей передачей), хост сам пишет передачу кодеру (ISSUE со
+    // ссылками на ТЗ) — без вызова модели. Срабатывает только на свободном ходе
+    // аналитика (ANSWERS → AI.ANALYST) при сгенерированных ТЗ-файлах. Проверка по
+    // открытости (confirmationsPending, а не confirmationsAccepted) не даёт повторной
+    // передачи на crash-ответе после `+`/`+`.
     const detHandoff =
       step.section === null &&
       !opts.dryRun &&
       roleCovers('AI.ANALYST', role) &&
       specsExist(opts.taskDir) &&
-      confirmationsAccepted(content)
+      confirmationsPending(content)
         ? buildIssueHandoff(content, now, opts.spec.language)
         : null;
     const gate = step.section === 'REVIEW' && gateDue(content, opts.spec);
