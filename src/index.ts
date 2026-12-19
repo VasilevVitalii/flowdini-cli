@@ -38,5 +38,3 @@ export { openDb } from './db.js';
 export type { TFdDbClient, TFdDbTool } from './db.js';
 export { KnowledgeService } from './knowledge.js';
 export type { TFdKnowledgeHit, TFdKnowledgeTool } from './knowledge.js';
-export { run } from './driver.js';
-export type { TFdRunOptions, TFdRunResult } from './driver.js';
