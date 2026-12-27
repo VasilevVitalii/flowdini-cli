@@ -20,8 +20,9 @@ describe('listFiles', () => {
             writeFileSync(join(dir, 'node_modules', 'skip.js'), 'x');
             mkdirSync(join(dir, '.git'));
             writeFileSync(join(dir, '.git', 'config'), 'x');
-            const files = await listFiles(dir);
-            expect(files).toEqual(['a.sql', 'b.md', 'sub/c.txt']);
+            const r = await listFiles(dir);
+            expect(r.ok).toBe(true);
+            if (r.ok) expect(r.files).toEqual(['a.sql', 'b.md', 'sub/c.txt']);
         } finally {
             rmSync(dir, { recursive: true, force: true });
         }
@@ -34,8 +35,9 @@ describe('listFiles', () => {
             writeFileSync(join(dir, 'price.csv'), 'x');
             writeFileSync(join(dir, 'crash.log'), 'x');
             writeFileSync(join(dir, '.fd-tmp-ab12cd'), 'x');
-            const files = await listFiles(dir);
-            expect(files).toEqual(['ok.md']);
+            const r = await listFiles(dir);
+            expect(r.ok).toBe(true);
+            if (r.ok) expect(r.files).toEqual(['ok.md']);
         } finally {
             rmSync(dir, { recursive: true, force: true });
         }
@@ -46,8 +48,21 @@ describe('listFiles', () => {
         try {
             writeFileSync(join(dir, 'a.md'), 'x');
             writeFileSync(join(dir, 'b.js'), 'x');
-            const files = await listFiles(dir, isTextFile);
-            expect(files).toEqual(['a.md']);
+            const r = await listFiles(dir, isTextFile);
+            expect(r.ok).toBe(true);
+            if (r.ok) expect(r.files).toEqual(['a.md']);
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it('корень — не каталог → ошибка (не молча пустой листинг)', async () => {
+        const dir = tmp();
+        try {
+            const f = join(dir, 'file.md');
+            writeFileSync(f, 'x');
+            const r = await listFiles(f);
+            expect(r.ok).toBe(false);
         } finally {
             rmSync(dir, { recursive: true, force: true });
         }

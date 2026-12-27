@@ -5,7 +5,7 @@
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { findManifest, knowledgeRoot, loadSetting, tasksRoot } from '../adapters/config.js';
-import { isSafeRelative } from '../adapters/fs/paths.js';
+import { checkRealpath, isSafeRelative } from '../adapters/fs/paths.js';
 import { knowledgeFileList } from '../adapters/knowledge.js';
 import type { TRunContext } from './context.js';
 
@@ -27,7 +27,12 @@ export async function bootstrap(
     if (!loaded.ok) return { ok: false, error: loaded.error };
 
     const manifestDir = dirname(manifestPath);
-    const taskPath = join(tasksRoot(manifestDir, loaded.setting.root), taskName);
+    const tRoot = tasksRoot(manifestDir, loaded.setting.root);
+    const taskPath = join(tRoot, taskName);
+    // Задача (или промежуточный каталог) — симлинк наружу? Отклонить до листинга (иначе
+    // движок получит листинг чужого каталога и сможет писать туда).
+    const re = checkRealpath(tRoot, taskPath);
+    if (!re.ok) return { ok: false, error: re.error };
     if (!existsSync(taskPath)) {
         return { ok: false, error: `E_TASK_NOT_FOUND: ${taskPath}` };
     }

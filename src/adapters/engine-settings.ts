@@ -15,7 +15,7 @@ import type {
     TSettingFdRoleEntry,
     TSettingFdSpec,
     TSettingRoot,
-} from 'flowdini-engine';
+} from '../ports/engine-contract.js';
 
 /** Шесть парсеров конфигов (каждый возвращает TResult<T>). */
 export const fdSetting = {

@@ -2,10 +2,11 @@
  * Атомарная запись temp+rename и append (v5 §4, §2.3). Единственный механизм
  * целостности файлов (Q13.2): запись в `.fd-tmp-<hex>` → rename поверх цели.
  * fsync не делается: долговечность отдельной записи не заявляется, восстановление
- * идёт по содержимому журнала задачи. temp уникален; при ошибке удаляется.
+ * идёт по содержимому журнала задачи. temp уникален, создаётся 0600 (umask-независимо);
+ * при ошибке удаляется, только если создан нами (коллизию wx не трогаем).
  */
 import { randomBytes } from 'node:crypto';
-import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 export type TFsResult = { error?: string };
@@ -35,17 +36,30 @@ function existingMode(fullPath: string): number | undefined {
 /** Атомарная запись содержимого целиком (перезапись). Родительские каталоги создаются. */
 export function atomicWrite(fullPath: string, content: string): TFsResult {
     let tmp: string | undefined;
+    let owned = false;
+    let fd: number | undefined;
     try {
         mkdirSync(dirname(fullPath), { recursive: true });
         tmp = tmpPath(fullPath);
-        writeFileSync(tmp, content, { encoding: 'utf8', flag: 'wx' });
+        fd = openSync(tmp, 'wx', 0o600); // 0600 при создании — без umask-утечки
+        owned = true;
+        writeSync(fd, content);
+        closeSync(fd);
+        fd = undefined;
         const mode = existingMode(fullPath);
         if (mode !== undefined) chmodSync(tmp, mode);
         renameSync(tmp, fullPath);
         tmp = undefined;
         return {};
     } catch (e) {
-        if (tmp !== undefined) {
+        if (fd !== undefined) {
+            try {
+                closeSync(fd);
+            } catch {
+                /* best-effort */
+            }
+        }
+        if (owned && tmp !== undefined) {
             try {
                 rmSync(tmp, { force: true });
             } catch {
@@ -59,24 +73,37 @@ export function atomicWrite(fullPath: string, content: string): TFsResult {
 /** Дописывание: читаем старое + append в памяти + атомарная замена (temp+rename). */
 export function atomicAppend(fullPath: string, content: string): TFsResult {
     let tmp: string | undefined;
+    let owned = false;
+    let fd: number | undefined;
     try {
         mkdirSync(dirname(fullPath), { recursive: true });
-        let existing = '';
+        let existing = Buffer.alloc(0);
         try {
-            existing = readFileSync(fullPath, 'utf8');
+            existing = readFileSync(fullPath); // Buffer — не портим не-UTF-8 байты (chat.md правит человек)
         } catch (e) {
             if (!isEnoent(e)) return { error: err(e) };
             // файла нет — дописываем в пустой
         }
         tmp = tmpPath(fullPath);
-        writeFileSync(tmp, existing + content, { encoding: 'utf8', flag: 'wx' });
+        fd = openSync(tmp, 'wx', 0o600);
+        owned = true;
+        writeSync(fd, Buffer.concat([existing, Buffer.from(content, 'utf8')]));
+        closeSync(fd);
+        fd = undefined;
         const mode = existingMode(fullPath);
         if (mode !== undefined) chmodSync(tmp, mode);
         renameSync(tmp, fullPath);
         tmp = undefined;
         return {};
     } catch (e) {
-        if (tmp !== undefined) {
+        if (fd !== undefined) {
+            try {
+                closeSync(fd);
+            } catch {
+                /* best-effort */
+            }
+        }
+        if (owned && tmp !== undefined) {
             try {
                 rmSync(tmp, { force: true });
             } catch {

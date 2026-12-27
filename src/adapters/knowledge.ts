@@ -34,7 +34,8 @@ export async function knowledgeFileList(root: string | null): Promise<string[]> 
     if (root === null) return [];
     const rr = await realpath(root).catch(() => null);
     if (rr === null) return [];
-    return listFiles(rr, isTextFile);
+    const l = await listFiles(rr, isTextFile);
+    return l.ok ? l.files : [];
 }
 
 /** Прочитать файл knowledge внутри корня → текст; null — вне корня/не читается. */
@@ -49,8 +50,10 @@ export async function readKnowledgeFile(root: string | null, rel: string): Promi
     try {
         const buf = await readFile(r.path);
         return toText(rel, new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength));
-    } catch {
-        return null;
+    } catch (e) {
+        // ENOENT — файла нет (Q10: пустая строка); остальное (EACCES, EIO, битый docx/xlsx) — ошибка.
+        if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
+        throw e;
     }
 }
 
@@ -60,7 +63,12 @@ export async function searchKnowledge(root: string | null, pattern: string, limi
     const needle = pattern.toLowerCase();
     const hits: TFdKnowledgeHit[] = [];
     for (const rel of await knowledgeFileList(root)) {
-        const text = await readKnowledgeFile(root, rel);
+        let text: string | null;
+        try {
+            text = await readKnowledgeFile(root, rel);
+        } catch {
+            continue; // нечитаемый файл пропускаем (передать ошибку нечем — контракт grepRes без error)
+        }
         if (text === null) continue;
         const lines = text.split('\n');
         for (let i = 0; i < lines.length; i++) {

@@ -5,10 +5,12 @@ vi.mock('../src/adapters/llm.js', () => {
     class FdLlmError extends Error {
         retryable: boolean;
         kind: string;
-        constructor(message: string, kind: string, retryable: boolean) {
+        usage?: { prompt_tokens: number; completion_tokens: number };
+        constructor(message: string, kind: string, retryable: boolean, usage?: { prompt_tokens: number; completion_tokens: number }) {
             super(message);
             this.kind = kind;
             this.retryable = retryable;
+            this.usage = usage;
         }
     }
     return { FdLlmError, chat: vi.fn() };
@@ -21,13 +23,16 @@ vi.mock('../src/adapters/config.js', () => ({
 vi.mock('../src/adapters/price.js', () => ({
     appendPriceRow: vi.fn(),
     priceFilePath: () => '/tmp/x/price.csv',
-    priceRow: () => null,
+    priceRow: vi.fn((_usage: unknown, ..._rest: unknown[]) => 'a;b;c;d;e;f;g;h'),
 }));
 
 import { chat, FdLlmError } from '../src/adapters/llm.js';
 import { llmCall } from '../src/handlers/llm.js';
+import { appendPriceRow, priceRow } from '../src/adapters/price.js';
 
 const chatMock = chat as ReturnType<typeof vi.fn>;
+const appendPriceRowMock = appendPriceRow as ReturnType<typeof vi.fn>;
+const priceRowMock = priceRow as ReturnType<typeof vi.fn>;
 
 function ctx(): TRunContext {
     return {
@@ -50,6 +55,8 @@ const arg = { kind: 'llm' as const, role: 'AI.WRITER', messages: [{ role: 'user'
 describe('llmCall', () => {
     beforeEach(() => {
         chatMock.mockReset();
+        appendPriceRowMock.mockClear();
+        priceRowMock.mockClear();
     });
 
     it('успех с первой попытки', async () => {
@@ -89,5 +96,22 @@ describe('llmCall', () => {
         const r = await llmCall(ctx(), arg);
         expect(r.error).toContain('E_LLM');
         expect(chatMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('успех → строка цены записывается в price.csv', async () => {
+        chatMock.mockResolvedValueOnce({ message: { role: 'assistant', content: 'hi' }, usage: { prompt_tokens: 1, completion_tokens: 2 } });
+        await llmCall(ctx(), arg);
+        expect(priceRowMock).toHaveBeenCalledTimes(1);
+        expect(appendPriceRowMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('ошибка → каждая попытка фиксируется, usage ошибки доходит до учёта', async () => {
+        const usage = { prompt_tokens: 7, completion_tokens: 3 };
+        chatMock.mockRejectedValue(new FdLlmError('429', 'http', true, usage));
+        const r = await llmCall(ctx(), arg);
+        expect(r.error).toContain('E_LLM');
+        expect(priceRowMock).toHaveBeenCalledTimes(3);
+        expect(priceRowMock.mock.calls[0][0]).toEqual(usage);
+        expect(appendPriceRowMock).toHaveBeenCalledTimes(3);
     });
 });

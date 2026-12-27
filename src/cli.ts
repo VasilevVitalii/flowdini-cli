@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 /**
  * Бинарная точка входа (esbuild entry). Вызывает runCli с argv процесса.
  */

@@ -106,6 +106,24 @@ function validateToolCalls(raw: unknown): TFdToolCall[] {
     return out;
 }
 
+function toFinite(v: unknown, integer: boolean): number | undefined {
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) return undefined;
+    return integer ? Math.floor(v) : v;
+}
+
+/** Нормализация usage из ненадёжного envelope: только конечные числа, счётчики — целые. */
+function normalizeUsage(raw: unknown): TFdUsage | undefined {
+    if (raw === null || typeof raw !== 'object') return undefined;
+    const u = raw as Record<string, unknown>;
+    const out: TFdUsage = {};
+    const pt = toFinite(u.prompt_tokens, true); if (pt !== undefined) out.prompt_tokens = pt;
+    const ct = toFinite(u.completion_tokens, true); if (ct !== undefined) out.completion_tokens = ct;
+    const hit = toFinite(u.prompt_cache_hit_tokens, true); if (hit !== undefined) out.prompt_cache_hit_tokens = hit;
+    const miss = toFinite(u.prompt_cache_miss_tokens, true); if (miss !== undefined) out.prompt_cache_miss_tokens = miss;
+    const cost = toFinite(u.cost, false); if (cost !== undefined) out.cost = cost;
+    return Object.keys(out).length > 0 ? out : undefined;
+}
+
 /**
  * Один HTTP-вызов chat/completions. Бросает FdLlmError (retryable или нет).
  * Возвращает сообщение и usage (для учёта цены). Никогда не бросает на пустом
@@ -140,9 +158,9 @@ export async function chat(
     }
 
     if (!res.ok) {
-        const text = await res.text().catch(() => '');
+        // Тело ответа не печатаем: оно не редактируется и может содержать фрагменты ключей.
         const retryable = isRetryableStatus(res.status);
-        throw new FdLlmError(`LLM ${res.status}: ${text.slice(0, 500)}`, 'http', retryable, res.status);
+        throw new FdLlmError(`LLM ${res.status}`, 'http', retryable, res.status);
     }
 
     let data: unknown;
@@ -154,8 +172,13 @@ export async function chat(
         }
         throw new FdLlmError(`LLM transport: body read failed (${e instanceof Error ? e.message : String(e)})`, 'transport', true);
     }
-    const envelope = data as { choices?: unknown; usage?: TFdUsage } | null;
-    const usage = envelope === null || typeof envelope !== 'object' ? undefined : envelope.usage;
+    const envelope = data as { choices?: unknown; usage?: unknown; error?: unknown } | null;
+    const usage = normalizeUsage(envelope === null || typeof envelope !== 'object' ? undefined : envelope.usage);
+    if (envelope !== null && typeof envelope === 'object' && envelope.error !== undefined && envelope.error !== null) {
+        const eo = envelope.error as { message?: unknown };
+        const msg = typeof eo.message === 'string' ? eo.message : JSON.stringify(envelope.error);
+        throw new FdLlmError(`LLM: ${msg}`, 'http', false, res.status, usage);
+    }
     if (envelope === null || typeof envelope !== 'object' || envelope.choices === undefined) {
         throw new FdLlmError('LLM: empty response (no choices)', 'garbage', true, undefined, usage);
     }
@@ -168,6 +191,14 @@ export async function chat(
     }
     if (choice.finish_reason === 'length') {
         throw new FdLlmError('LLM: response truncated by provider (finish_reason=length)', 'garbage', true, undefined, usage);
+    }
+    if (choice.finish_reason === 'insufficient_system_resource') {
+        // Временный сбой провайдера (прерванная генерация) — переспрашиваем.
+        throw new FdLlmError('LLM: provider interrupted (insufficient_system_resource)', 'garbage', true, undefined, usage);
+    }
+    if (choice.finish_reason === 'content_filter') {
+        // Контент заблокирован провайдером — переспрос не поможет.
+        throw new FdLlmError('LLM: content filtered by provider', 'garbage', false, undefined, usage);
     }
     const msg = choice.message as { role?: unknown; content?: unknown; tool_calls?: unknown };
     if (msg.role !== undefined && msg.role !== 'assistant') {

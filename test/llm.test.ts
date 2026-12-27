@@ -72,6 +72,40 @@ describe('chat', () => {
         await expect(chat('https://x', 'k', 'm', [])).rejects.toThrow(/truncated/);
     });
 
+    it('finish_reason=insufficient_system_resource → retryable', async () => {
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+            ok: true,
+            json: async () => ({ choices: [{ message: { role: 'assistant', content: 'оборвано' }, finish_reason: 'insufficient_system_resource' }] }),
+        }));
+        try {
+            await chat('https://x', 'k', 'm', []);
+            expect.unreachable();
+        } catch (e) {
+            expect((e as FdLlmError).retryable).toBe(true);
+        }
+    });
+
+    it('finish_reason=content_filter → non-retryable', async () => {
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+            ok: true,
+            json: async () => ({ choices: [{ message: { role: 'assistant', content: 'x' }, finish_reason: 'content_filter' }] }),
+        }));
+        try {
+            await chat('https://x', 'k', 'm', []);
+            expect.unreachable();
+        } catch (e) {
+            expect((e as FdLlmError).retryable).toBe(false);
+        }
+    });
+
+    it('HTTP 200 с {error} → сообщение провайдера в ошибке', async () => {
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+            ok: true,
+            json: async () => ({ error: { message: 'insufficient balance' } }),
+        }));
+        await expect(chat('https://x', 'k', 'm', [])).rejects.toThrow(/insufficient balance/);
+    });
+
     it('пустое тело без tool_calls → throw', async () => {
         vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
             ok: true,

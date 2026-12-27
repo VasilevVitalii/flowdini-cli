@@ -56,12 +56,13 @@ describe('SecretRegistry', () => {
         expect(r.redact('token=abcd1234')).toBe('token=[REDACTED]');
     });
 
-    it('короткие (<4) значения не добавляются; точные — да', () => {
+    it('addValue: пустое не добавляется; любое непустое — да', () => {
         const r = new SecretRegistry();
         r.addValue('');
-        r.addValue('abc');
         expect(r.count).toBe(0);
-        r.addValue('<...>'); // точное значение из парсера регистрируется (без эвристики заглушек)
+        r.addValue('ab'); // короткий точный секрет регистрируется
         expect(r.count).toBe(1);
+        r.addValue('<...>'); // точное значение из парсера — тоже
+        expect(r.count).toBe(2);
     });
 });

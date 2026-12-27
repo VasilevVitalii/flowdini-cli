@@ -3,7 +3,7 @@
  * канонических файлов; последние строки chat.md — хвост журнала. (MVP: без полного
  * разбора гейтов — движок не экспортирует positionOf; при необходимости расширить.)
  */
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { checkRealpath, resolveInScope } from '../adapters/fs/paths.js';
 import type { TCliOutput } from '../cli/output.js';
 import { bootstrap } from '../runner/bootstrap.js';
@@ -15,16 +15,9 @@ function tail(text: string, n: number): string[] {
     return lines.slice(-n);
 }
 
-function stageOf(files: Set<string>): string {
-    if (files.has('issue-draft.md') && !files.has('issue-dom.md') && !files.has('issue-app.md')) return 'DRAFT';
-    if ((files.has('issue-dom.md') || files.has('issue-app.md')) && !hasObjects(files)) return 'ISSUE';
-    if (hasObjects(files)) return 'CODE';
-    return 'ISSUE'; // нет черновика — стартуем с вопросов ISSUE
-}
-
-function hasObjects(files: Set<string>): boolean {
-    for (const f of files) if (f.startsWith('objects/')) return true;
-    return false;
+/** Этап по артефактам — домысел: движок не экспортирует positionOf (Q1), не угадываем. */
+function stageOf(_files: Set<string>): string {
+    return 'unknown';
 }
 
 export async function status(cwd: string, taskName: string, output: TCliOutput, json: boolean): Promise<number> {
@@ -33,7 +26,12 @@ export async function status(cwd: string, taskName: string, output: TCliOutput, 
         output.error(b.error);
         return 1;
     }
-    const list = await import('../adapters/fs/list.js').then((m) => m.listFiles(b.ctx.taskPath));
+    const listing = await import('../adapters/fs/list.js').then((m) => m.listFiles(b.ctx.taskPath));
+    if (!listing.ok) {
+        output.error(listing.error);
+        return 1;
+    }
+    const list = listing.files;
     const fileSet = new Set(list);
 
     let chatTail: string[] = [];
@@ -42,9 +40,10 @@ export async function status(cwd: string, taskName: string, output: TCliOutput, 
         const rp = checkRealpath(b.ctx.taskPath, cr.path);
         if (rp.ok) {
             try {
-                chatTail = tail(readFileSync(rp.path, 'utf8'), 8);
+                const st = statSync(cr.path);
+                if (st.isFile()) chatTail = tail(readFileSync(cr.path, 'utf8'), 8);
             } catch {
-                /* chat.md ещё нет */
+                /* chat.md ещё нет или висячий симлинк */
             }
         }
     }

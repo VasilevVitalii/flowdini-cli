@@ -3,7 +3,7 @@
  * вызывает шаг через `fdStep`.
  */
 import { step } from 'flowdini-engine';
-import type { TStepParam, TResult } from 'flowdini-engine';
+import type { TStepParam, TResult } from '../ports/engine-contract.js';
 
 /** Шаг движка: `fdStep(command, param)` → TResult (пустой результат). */
 export const fdStep = step;

@@ -97,13 +97,13 @@ export function loadSetting(manifestPath: string): TSettingLoadResult {
     for (const p of Object.values(fdProvider.result.provider)) {
         if (typeof p.apiKey === 'string' && p.apiKey !== '') {
             secrets.addValue(p.apiKey);
-            secrets.addValue(JSON.stringify(p.apiKey));
+            secrets.addValue(JSON.stringify(p.apiKey).slice(1, -1)); // экранированная форма без кавычек
         }
     }
     for (const d of Object.values(fdDb.result.db)) {
         if (typeof d.password === 'string' && d.password !== '') {
             secrets.addValue(d.password);
-            secrets.addValue(JSON.stringify(d.password));
+            secrets.addValue(JSON.stringify(d.password).slice(1, -1));
         }
     }
 

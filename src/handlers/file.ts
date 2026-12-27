@@ -34,9 +34,13 @@ export async function fileRead(ctx: TRunContext, arg: TStepCommandFileReadArg): 
         if (!ctx.knowledgeScope.has(arg.fullFileName)) {
             return { error: `E_KNOWLEDGE_OUT_OF_SCOPE: ${arg.fullFileName}` };
         }
-        const text = await readKnowledgeFile(ctx.knowledgeRoot, arg.fullFileName);
-        if (text === null) return { text: '' };
-        return { text };
+        try {
+            const text = await readKnowledgeFile(ctx.knowledgeRoot, arg.fullFileName);
+            if (text === null) return { text: '' };
+            return { text };
+        } catch (e) {
+            return { error: `E_KNOWLEDGE_READ: ${asError(e)}` };
+        }
     }
     const r = resolveInScope(ctx.taskPath, arg.fullFileName);
     if (!r.ok) return { error: r.error };

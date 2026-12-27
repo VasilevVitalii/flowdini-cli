@@ -28,7 +28,7 @@ export class SecretRegistry {
 
     /** Добавить точное значение секрета (из разобранного конфига; без эвристики заглушек). */
     addValue(value: string): void {
-        if (value.length >= 4) this.values.add(value);
+        if (value.length > 0) this.values.add(value);
     }
 
     /** Зарегистрировать секреты из сырых текстов конфигов (до разбора). */
