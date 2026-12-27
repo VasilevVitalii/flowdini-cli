@@ -80,14 +80,24 @@ describe('chat', () => {
         await expect(chat('https://x', 'k', 'm', [])).rejects.toThrow(/empty response body/);
     });
 
-    it('ответ только с tool_calls (content null) — валиден', async () => {
+    it('ответ только с tool_calls без переданных tools → мусорный конверт', async () => {
         vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
             ok: true,
             json: async () => ({
                 choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ id: '1', type: 'function', function: { name: 'x', arguments: '{}' } }] } }],
             }),
         }));
-        const res = await chat('https://x', 'k', 'm', []);
+        await expect(chat('https://x', 'k', 'm', [])).rejects.toThrow(/no tools were offered/);
+    });
+
+    it('ответ только с tool_calls при переданных tools — валиден', async () => {
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+            ok: true,
+            json: async () => ({
+                choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ id: '1', type: 'function', function: { name: 'x', arguments: '{}' } }] } }],
+            }),
+        }));
+        const res = await chat('https://x', 'k', 'm', [], [{ name: 'x', description: 'd', inputSchema: { type: 'object' } }]);
         expect(res.message.tool_calls).toHaveLength(1);
         expect(res.message.content).toBeNull();
     });
@@ -118,5 +128,39 @@ describe('chat', () => {
         }));
         const res = await chat('https://x', 'k', 'm', []);
         expect(res.usage).toEqual({ prompt_tokens: 10, completion_tokens: 5 });
+    });
+
+    it('tool_calls: null → обычный текстовый ответ (валиден)', async () => {
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+            ok: true,
+            json: async () => ({
+                choices: [{ message: { role: 'assistant', content: 'ok', tool_calls: null } }],
+            }),
+        }));
+        const res = await chat('https://x', 'k', 'm', []);
+        expect(res.message.content).toBe('ok');
+    });
+
+    it('tool_call для функции, которой нет в tools → мусорный конверт', async () => {
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+            ok: true,
+            json: async () => ({
+                choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ id: '1', type: 'function', function: { name: 'other', arguments: '{}' } }] } }],
+            }),
+        }));
+        await expect(chat('https://x', 'k', 'm', [], [{ name: 'x', description: 'd', inputSchema: { type: 'object' } }])).rejects.toThrow(/unknown tool/);
+    });
+
+    it('повторяющийся tool_call id → мусорный конверт', async () => {
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+            ok: true,
+            json: async () => ({
+                choices: [{ message: { role: 'assistant', content: null, tool_calls: [
+                    { id: '1', type: 'function', function: { name: 'x', arguments: '{}' } },
+                    { id: '1', type: 'function', function: { name: 'x', arguments: '{}' } },
+                ] } }],
+            }),
+        }));
+        await expect(chat('https://x', 'k', 'm', [], [{ name: 'x', description: 'd', inputSchema: { type: 'object' } }])).rejects.toThrow(/duplicate tool_call id/);
     });
 });

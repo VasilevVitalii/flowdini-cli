@@ -16,7 +16,8 @@ export function appendCrash(root: string, reason: string, redact: TRedact): void
     try {
         const file = crashLogPath(root);
         mkdirSync(join(file, '..'), { recursive: true });
-        const row = `${new Date().toISOString()}\t${redact(reason)}\n`;
+        const esc = redact(reason).replace(/\\/g, '\\\\').replace(/\t/g, '\\t').replace(/\r/g, '\\r').replace(/\n/g, '\\n');
+        const row = `${new Date().toISOString()}\t${esc}\n`;
         appendFileSync(file, row, { encoding: 'utf8', flag: 'a' });
     } catch {
         /* журнал аварий не должен ронять прогон */

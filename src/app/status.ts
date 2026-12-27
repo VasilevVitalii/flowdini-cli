@@ -4,7 +4,7 @@
  * разбора гейтов — движок не экспортирует positionOf; при необходимости расширить.)
  */
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { checkRealpath, resolveInScope } from '../adapters/fs/paths.js';
 import type { TCliOutput } from '../cli/output.js';
 import { bootstrap } from '../runner/bootstrap.js';
 
@@ -37,28 +37,35 @@ export async function status(cwd: string, taskName: string, output: TCliOutput, 
     const fileSet = new Set(list);
 
     let chatTail: string[] = [];
-    try {
-        chatTail = tail(readFileSync(join(b.ctx.taskPath, 'chat.md'), 'utf8'), 8);
-    } catch {
-        /* chat.md ещё нет */
+    const cr = resolveInScope(b.ctx.taskPath, 'chat.md');
+    if (cr.ok) {
+        const rp = checkRealpath(b.ctx.taskPath, cr.path);
+        if (rp.ok) {
+            try {
+                chatTail = tail(readFileSync(rp.path, 'utf8'), 8);
+            } catch {
+                /* chat.md ещё нет */
+            }
+        }
     }
 
+    const red = b.ctx.redact;
     if (json) {
         output.stdout(
-            JSON.stringify({
+            red(JSON.stringify({
                 task: taskName,
                 stage: stageOf(fileSet),
                 files: list,
                 chatTail,
-            }),
+            })),
         );
     } else {
-        output.stdout(`task:    ${taskName}`);
-        output.stdout(`stage:   ${stageOf(fileSet)}`);
-        output.stdout(`files:   ${list.length}`);
+        output.stdout(red(`task:    ${taskName}`));
+        output.stdout(red(`stage:   ${stageOf(fileSet)}`));
+        output.stdout(red(`files:   ${list.length}`));
         if (chatTail.length > 0) {
-            output.stdout('chat.md (хвост):');
-            for (const l of chatTail) output.stdout(`  ${l}`);
+            output.stdout(red('chat.md (хвост):'));
+            for (const l of chatTail) output.stdout(red(`  ${l}`));
         }
     }
     return 0;

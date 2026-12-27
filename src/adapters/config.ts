@@ -64,19 +64,19 @@ export function loadSetting(manifestPath: string): TSettingLoadResult {
     if (rootText === null) return { ok: false, error: `E_MANIFEST_READ: ${MANIFEST_NAME}` };
     secrets.addFromTexts([rootText]);
     const rootRes = fdSetting.rootParse(rootText);
-    if (!rootRes.ok) return { ok: false, error: `E_MANIFEST_PARSE: ${MANIFEST_NAME}: ${rootRes.error}` };
+    if (!rootRes.ok) return { ok: false, error: secrets.redact(`E_MANIFEST_PARSE: ${MANIFEST_NAME}: ${rootRes.error}`) };
     const root = rootRes.result;
 
     const load = <T>(
         rel: string,
         parse: (text: string) => { ok: true; result: T } | { ok: false; error: string },
     ): { ok: true; result: T } | { ok: false; error: string } => {
-        const path = join(manifestDir, rel);
+        const path = resolve(manifestDir, rel);
         const text = readText(path);
         if (text === null) return { ok: false, error: `E_CONFIG_READ: ${rel}` };
         secrets.addFromTexts([text]);
         const r = parse(text);
-        if (!r.ok) return { ok: false, error: `E_CONFIG_PARSE: ${rel}: ${r.error}` };
+        if (!r.ok) return { ok: false, error: secrets.redact(`E_CONFIG_PARSE: ${rel}: ${r.error}`) };
         return r;
     };
 
@@ -91,8 +91,24 @@ export function loadSetting(manifestPath: string): TSettingLoadResult {
     const fdDb = load(root.dbConf, fdSetting.fdDbParse);
     if (!fdDb.ok) return fdDb;
 
+    // Точные секреты из разобранных конфигов (мимо regex-эвристики и isEmpty):
+    // apiKey каждого провайдера и password каждого источника БД + их JSON-форма
+    // (ошибки БД печатаются через JSON.stringify).
+    for (const p of Object.values(fdProvider.result.provider)) {
+        if (typeof p.apiKey === 'string' && p.apiKey !== '') {
+            secrets.addValue(p.apiKey);
+            secrets.addValue(JSON.stringify(p.apiKey));
+        }
+    }
+    for (const d of Object.values(fdDb.result.db)) {
+        if (typeof d.password === 'string' && d.password !== '') {
+            secrets.addValue(d.password);
+            secrets.addValue(JSON.stringify(d.password));
+        }
+    }
+
     for (const err of fdValidateModel(fdModel.result, fdProvider.result)) {
-        return { ok: false, error: `E_MODEL_VENDOR: ${err.name}: ${err.error}` };
+        return { ok: false, error: secrets.redact(`E_MODEL_VENDOR: ${err.name}: ${err.error}`) };
     }
 
     const s: TResolvedSetting = {
@@ -111,7 +127,7 @@ export function loadSetting(manifestPath: string): TSettingLoadResult {
 
 /** Корень каталога задач (root.task-dir, по умолчанию `tasks`). */
 export function tasksRoot(manifestDir: string, root: TSettingRoot): string {
-    return join(manifestDir, root.taskDir ?? 'tasks');
+    return resolve(manifestDir, root.taskDir ?? 'tasks');
 }
 
 /** Корень knowledge (root.knowledge-dir) или null, если не задан. */
@@ -133,9 +149,13 @@ export function resolveModelForRole(s: TResolvedSetting, role: string): TResolve
     if (entry === undefined || entry.model === '') {
         return { error: `E_ROLE_MODEL: роль ${role} не найдена в fd.role.yaml` };
     }
+    if (!Object.prototype.hasOwnProperty.call(s.fdModel.model, entry.model)) {
+        return { error: `E_ROLE_MODEL: модель "${entry.model}" не найдена в fd.model.yaml` };
+    }
     const model = s.fdModel.model[entry.model];
-    if (model === undefined) return { error: `E_ROLE_MODEL: модель "${entry.model}" не найдена в fd.model.yaml` };
-    const vendor = s.fdProvider.provider[model.vendor];
+    const vendor = Object.prototype.hasOwnProperty.call(s.fdProvider.provider, model.vendor)
+        ? s.fdProvider.provider[model.vendor]
+        : undefined;
     if (vendor === undefined) return { error: `E_ROLE_MODEL: вендор "${model.vendor}" не найден в fd.provider.yaml` };
     return {
         name: entry.model,

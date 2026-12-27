@@ -56,12 +56,27 @@ describe('checkRealpath', () => {
         }
     });
 
-    it('несуществующий файл → null (для записи)', () => {
+    it('несуществующий файл внутри корня → ok (для записи)', () => {
         const dir = mkdtempSync(join(tmpdir(), 'fd-path-'));
         try {
-            expect(checkRealpath(dir, join(dir, 'nope.md'))).toBeNull();
+            const r = checkRealpath(dir, join(dir, 'nope.md'));
+            expect(r.ok).toBe(true);
         } finally {
             rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it('симлинк-каталог в середине пути → ошибка скоупа', () => {
+        const dir = mkdtempSync(join(tmpdir(), 'fd-path-'));
+        const outside = mkdtempSync(join(tmpdir(), 'fd-out-'));
+        try {
+            symlinkSync(outside, join(dir, 'sub'));
+            const r = checkRealpath(dir, join(dir, 'sub', 'new.md'));
+            expect(r.ok).toBe(false);
+            if (!r.ok) expect(r.error).toContain('symlink');
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+            rmSync(outside, { recursive: true, force: true });
         }
     });
 

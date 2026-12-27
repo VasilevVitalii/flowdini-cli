@@ -8,5 +8,6 @@ import type { TRunContext } from '../runner/context.js';
 
 export function crash(ctx: TRunContext, arg: TStepCommandCrashArg): TStepCommandCrashRes {
     appendCrash(ctx.projectRoot, arg.reason, ctx.redact);
+    ctx.crashReason = arg.reason;
     return {};
 }

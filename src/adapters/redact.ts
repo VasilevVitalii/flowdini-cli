@@ -7,7 +7,7 @@
 import type { TResult } from '../ports/engine-contract.js';
 
 /** Ключи, чьи скалярные значения считаются секретами при скане текстов конфигов. */
-const SECRET_KEY_RE = /^(api-key|apiKey|apikey|api_key|password|dsn|token|secret|authorization)$/;
+const SECRET_KEY_RE = /\b(api-key|apiKey|apikey|api_key|password|dsn|token|secret|authorization)\s*:\s*("[^"]*"|'[^']*'|[^,}\s]+)/g;
 
 /** Пустое значение — не секрет (заглушка `<...>`, `env:`, `file:`). */
 function isEmpty(v: string): boolean {
@@ -16,22 +16,9 @@ function isEmpty(v: string): boolean {
 
 /** Собрать значения секретов по строкам текста конфига (best-effort, до разбора). */
 export function scanSecrets(text: string, out: Set<string>): void {
-    for (const line of text.split('\n')) {
-        const m = line.match(/^\s*([A-Za-z0-9_.-]+)\s*:\s*(.+?)\s*$/);
-        if (m === null) continue;
-        const key = m[1];
-        if (!SECRET_KEY_RE.test(key)) continue;
-        let value = m[2].trim();
-        // снять кавычки и trailing-комментарий
-        if (
-            (value.startsWith('"') && value.endsWith('"')) ||
-            (value.startsWith("'") && value.endsWith("'"))
-        ) {
-            value = value.slice(1, -1);
-        } else {
-            const hash = value.indexOf(' #');
-            if (hash >= 0) value = value.slice(0, hash).trim();
-        }
+    for (const m of text.matchAll(SECRET_KEY_RE)) {
+        let value = m[2];
+        if (value.startsWith('"') || value.startsWith("'")) value = value.slice(1, -1);
         if (!isEmpty(value) && value.length >= 4) out.add(value);
     }
 }
@@ -39,9 +26,9 @@ export function scanSecrets(text: string, out: Set<string>): void {
 export class SecretRegistry {
     private readonly values = new Set<string>();
 
-    /** Добавить скалярное значение секрета (по значению). */
+    /** Добавить точное значение секрета (из разобранного конфига; без эвристики заглушек). */
     addValue(value: string): void {
-        if (!isEmpty(value) && value.length >= 4) this.values.add(value);
+        if (value.length >= 4) this.values.add(value);
     }
 
     /** Зарегистрировать секреты из сырых текстов конфигов (до разбора). */
@@ -49,10 +36,11 @@ export class SecretRegistry {
         for (const t of texts) scanSecrets(t, this.values);
     }
 
-    /** Заменить все известные секреты на [REDACTED]. */
+    /** Заменить все известные секреты на [REDACTED] (по убыванию длины — без хвостов подстрок). */
     redact(text: string): string {
+        const vals = [...this.values].sort((a, b) => b.length - a.length);
         let out = text;
-        for (const v of this.values) {
+        for (const v of vals) {
             out = out.split(v).join('[REDACTED]');
         }
         return out;

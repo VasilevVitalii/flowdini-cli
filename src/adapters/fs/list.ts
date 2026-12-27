@@ -32,26 +32,27 @@ export async function listFiles(
     filter: (name: string) => boolean = () => true,
 ): Promise<string[]> {
     const out: string[] = [];
-    const walk = async (dir: string): Promise<void> => {
+    const walk = async (dir: string, isRoot: boolean): Promise<void> => {
         let entries;
         try {
             entries = await readdir(dir, { withFileTypes: true });
-        } catch {
-            return; // недоступный каталог пропускается
+        } catch (e) {
+            if (isRoot) throw e; // корень недоступен — фатально (иначе молча «пустая задача»)
+            return;
         }
         for (const e of entries) {
             if (e.isDirectory()) {
-                if (!EXCLUDED_DIRS.has(e.name)) await walk(join(dir, e.name));
+                if (!EXCLUDED_DIRS.has(e.name)) await walk(join(dir, e.name), false);
                 continue;
             }
-            if (!e.isFile() && !e.isSymbolicLink()) continue;
+            if (!e.isFile()) continue;
             if (EXCLUDED_FILES.has(e.name)) continue;
-            if (e.name.endsWith('.fd-tmp')) continue;
+            if (e.name.startsWith('.fd-tmp-')) continue;
             if (!filter(e.name)) continue;
             out.push(relative(root, join(dir, e.name)).split(sep).join('/'));
         }
     };
-    await walk(root);
+    await walk(root, true);
     out.sort();
     return out;
 }

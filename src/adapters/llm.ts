@@ -40,13 +40,16 @@ export class FdLlmError extends Error {
     readonly kind: TFdLlmErrorKind;
     readonly status?: number;
 
-    constructor(message: string, kind: TFdLlmErrorKind, retryable: boolean, status?: number) {
+    constructor(message: string, kind: TFdLlmErrorKind, retryable: boolean, status?: number, usage?: TFdUsage) {
         super(message);
         this.name = 'FdLlmError';
         this.kind = kind;
         this.retryable = retryable;
         this.status = status;
+        this.usage = usage;
     }
+
+    readonly usage?: TFdUsage;
 }
 
 export interface TFdChatResult {
@@ -62,9 +65,10 @@ function isRetryableStatus(s: number): boolean {
 
 /** Проверка аргументов tool_call: строка + валидный JSON (мусорный конверт — иначе). */
 function validateToolCalls(raw: unknown): TFdToolCall[] {
-    if (raw === undefined) return [];
+    if (raw === undefined || raw === null) return [];
     if (!Array.isArray(raw)) throw new FdLlmError('LLM: tool_calls is not an array', 'garbage', true);
     const out: TFdToolCall[] = [];
+    const seen = new Set<string>();
     for (const el of raw) {
         const tc = el as { id?: unknown; type?: unknown; function?: unknown } | null;
         if (tc === null || typeof tc !== 'object') {
@@ -73,6 +77,10 @@ function validateToolCalls(raw: unknown): TFdToolCall[] {
         if (typeof tc.id !== 'string' || tc.id === '') {
             throw new FdLlmError('LLM: tool_call without id', 'garbage', true);
         }
+        if (seen.has(tc.id)) {
+            throw new FdLlmError('LLM: duplicate tool_call id', 'garbage', true);
+        }
+        seen.add(tc.id);
         if (tc.type !== undefined && tc.type !== 'function') {
             throw new FdLlmError('LLM: tool_call.type is not function', 'garbage', true);
         }
@@ -83,12 +91,17 @@ function validateToolCalls(raw: unknown): TFdToolCall[] {
         if (typeof fn.arguments !== 'string') {
             throw new FdLlmError('LLM: tool_call arguments is not a string', 'garbage', true);
         }
+        const args = fn.arguments.trim() === '' ? '{}' : fn.arguments;
+        let parsed: unknown;
         try {
-            JSON.parse(fn.arguments);
+            parsed = JSON.parse(args);
         } catch {
             throw new FdLlmError('LLM: tool_call arguments is not valid JSON', 'garbage', true);
         }
-        out.push({ id: tc.id, type: 'function', function: { name: fn.name, arguments: fn.arguments } });
+        if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            throw new FdLlmError('LLM: tool_call arguments is not a JSON object', 'garbage', true);
+        }
+        out.push({ id: tc.id, type: 'function', function: { name: fn.name, arguments: args } });
     }
     return out;
 }
@@ -132,40 +145,64 @@ export async function chat(
         throw new FdLlmError(`LLM ${res.status}: ${text.slice(0, 500)}`, 'http', retryable, res.status);
     }
 
-    let data: {
-        choices?: { message?: { role?: string; content?: string | null; tool_calls?: unknown }; finish_reason?: string | null }[];
-        usage?: TFdUsage;
-    };
+    let data: unknown;
     try {
-        data = (await res.json()) as typeof data;
-    } catch {
-        throw new FdLlmError('LLM: response body is not valid JSON', 'garbage', true);
+        data = await res.json();
+    } catch (e) {
+        if (e instanceof SyntaxError) {
+            throw new FdLlmError('LLM: response body is not valid JSON', 'garbage', true);
+        }
+        throw new FdLlmError(`LLM transport: body read failed (${e instanceof Error ? e.message : String(e)})`, 'transport', true);
     }
-
-    const choice = data.choices?.[0];
-    if (choice === undefined) throw new FdLlmError('LLM: empty response (no choices)', 'garbage', true);
-    const msg = choice.message;
-    if (msg === undefined) throw new FdLlmError('LLM: empty response (no message)', 'garbage', true);
-
+    const envelope = data as { choices?: unknown; usage?: TFdUsage } | null;
+    const usage = envelope === null || typeof envelope !== 'object' ? undefined : envelope.usage;
+    if (envelope === null || typeof envelope !== 'object' || envelope.choices === undefined) {
+        throw new FdLlmError('LLM: empty response (no choices)', 'garbage', true, undefined, usage);
+    }
+    if (!Array.isArray(envelope.choices) || envelope.choices.length === 0) {
+        throw new FdLlmError('LLM: empty response (no choices)', 'garbage', true, undefined, usage);
+    }
+    const choice = envelope.choices[0] as { message?: unknown; finish_reason?: string | null } | null;
+    if (choice === null || typeof choice !== 'object' || choice.message === null || typeof choice.message !== 'object') {
+        throw new FdLlmError('LLM: empty response (no message)', 'garbage', true, undefined, usage);
+    }
     if (choice.finish_reason === 'length') {
-        throw new FdLlmError('LLM: response truncated by provider (finish_reason=length)', 'garbage', true);
+        throw new FdLlmError('LLM: response truncated by provider (finish_reason=length)', 'garbage', true, undefined, usage);
     }
+    const msg = choice.message as { role?: unknown; content?: unknown; tool_calls?: unknown };
     if (msg.role !== undefined && msg.role !== 'assistant') {
-        throw new FdLlmError(`LLM: unknown response role: "${msg.role}"`, 'garbage', true);
+        throw new FdLlmError(`LLM: unknown response role: "${String(msg.role)}"`, 'garbage', true, undefined, usage);
     }
     const rawContent = msg.content;
     if (rawContent !== undefined && rawContent !== null && typeof rawContent !== 'string') {
-        throw new FdLlmError('LLM: response content is not a string', 'garbage', true);
+        throw new FdLlmError('LLM: response content is not a string', 'garbage', true, undefined, usage);
     }
     const content = rawContent ?? null;
-    const toolCalls = validateToolCalls(msg.tool_calls);
+    let toolCalls: TFdToolCall[];
+    try {
+        toolCalls = validateToolCalls(msg.tool_calls);
+    } catch (e) {
+        if (e instanceof FdLlmError) throw new FdLlmError(e.message, e.kind, e.retryable, e.status, usage);
+        throw e;
+    }
     const hasToolCalls = toolCalls.length > 0;
+    if (hasToolCalls && (tools === undefined || tools.length === 0)) {
+        throw new FdLlmError('LLM: response has tool_calls but no tools were offered', 'garbage', true, undefined, usage);
+    }
+    if (hasToolCalls) {
+        const offered = new Set((tools ?? []).map((t) => t.name));
+        for (const tc of toolCalls) {
+            if (!offered.has(tc.function.name)) {
+                throw new FdLlmError(`LLM: tool_call for unknown tool "${tc.function.name}"`, 'garbage', true, undefined, usage);
+            }
+        }
+    }
     if (!hasToolCalls && (content === null || content.trim() === '')) {
-        throw new FdLlmError('LLM: empty response body (no content and no tool_calls)', 'garbage', true);
+        throw new FdLlmError('LLM: empty response body (no content and no tool_calls)', 'garbage', true, undefined, usage);
     }
 
     return {
         message: { role: 'assistant', content, tool_calls: hasToolCalls ? toolCalls : undefined },
-        usage: data.usage,
+        usage,
     };
 }

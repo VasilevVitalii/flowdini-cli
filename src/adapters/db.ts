@@ -27,12 +27,18 @@ export function toConnectionParam(s: TSettingFdDbServer): TConnectionParam {
                 database: s.base,
                 auth: { kind: 'mssql', user: s.login, password: s.password },
             };
-        case 'pg':
-            return { kind: 'pg', host: s.host, port: s.port, database: s.base as string, user: s.login, password: s.password };
-        case 'fb':
-            return { kind: 'fb', host: s.host, port: s.port, database: s.base as string, user: s.login, password: s.password };
-        case 'ora':
-            return { kind: 'ora', host: s.host, port: s.port, service: s.service as string, user: s.login, password: s.password };
+        case 'pg': {
+            if (s.base === undefined) throw new Error('toConnectionParam: pg требует "base"');
+            return { kind: 'pg', host: s.host, port: s.port, database: s.base, user: s.login, password: s.password };
+        }
+        case 'fb': {
+            if (s.base === undefined) throw new Error('toConnectionParam: fb требует "base"');
+            return { kind: 'fb', host: s.host, port: s.port, database: s.base, user: s.login, password: s.password };
+        }
+        case 'ora': {
+            if (s.service === undefined) throw new Error('toConnectionParam: ora требует "service"');
+            return { kind: 'ora', host: s.host, port: s.port, service: s.service, user: s.login, password: s.password };
+        }
         default:
             throw new Error(`toConnectionParam: unknown kind "${s.kind}"`);
     }

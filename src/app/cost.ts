@@ -13,6 +13,49 @@ interface TAcc {
     currency: string;
 }
 
+/**
+ * CSV-парсер с учётом экранирования: `""` — кавычка, `;` — разделитель, перевод
+ * строки внутри кавычек — часть поля, а не конец строки.
+ */
+function* csvRows(text: string): Generator<string[]> {
+    let cur = '';
+    let inQuotes = false;
+    let row: string[] = [];
+    const flush = (): void => {
+        row.push(cur);
+        cur = '';
+    };
+    for (let i = 0; i < text.length; i++) {
+        const ch = text[i];
+        if (inQuotes) {
+            if (ch === '"') {
+                if (text[i + 1] === '"') {
+                    cur += '"';
+                    i++;
+                } else {
+                    inQuotes = false;
+                }
+            } else {
+                cur += ch;
+            }
+        } else if (ch === '"') {
+            inQuotes = true;
+        } else if (ch === ';') {
+            flush();
+        } else if (ch === '\n') {
+            flush();
+            if (row.some((c) => c.trim() !== '')) yield row;
+            row = [];
+        } else if (ch === '\r') {
+            /* CR игнорируем */
+        } else {
+            cur += ch;
+        }
+    }
+    flush();
+    if (row.some((c) => c.trim() !== '')) yield row;
+}
+
 export function cost(cwd: string, taskName: string, output: TCliOutput, json: boolean): number {
     const manifestPath = findManifest(cwd);
     if (manifestPath === null) {
@@ -23,16 +66,18 @@ export function cost(cwd: string, taskName: string, output: TCliOutput, json: bo
     let text: string;
     try {
         text = readFileSync(file, 'utf8');
-    } catch {
-        if (json) output.stdout(JSON.stringify({ task: taskName, rows: [], total: [] }));
-        else output.stdout('расходов нет');
-        return 0;
+    } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
+            if (json) output.stdout(JSON.stringify({ task: taskName, rows: [], total: [] }));
+            else output.stdout('расходов нет');
+            return 0;
+        }
+        output.error(`E_COST_READ: ${e instanceof Error ? e.message : String(e)}`);
+        return 1;
     }
 
     const byRole = new Map<string, Map<string, TAcc>>();
-    for (const line of text.split('\n')) {
-        if (line.trim() === '') continue;
-        const parts = line.split(';');
+    for (const parts of csvRows(text)) {
         if (parts.length < 9) continue;
         const task = parts[1];
         const role = parts[2];
@@ -40,7 +85,8 @@ export function cost(cwd: string, taskName: string, output: TCliOutput, json: bo
         const currency = parts[7] === '' ? '—' : parts[7];
         const outcome = parts[8];
         if (task !== taskName) continue;
-        const costN = Number.parseFloat(costStr) || 0;
+        const costN = Number(costStr);
+        if (!Number.isFinite(costN)) continue; // повреждённая строка — не учитываем
         const calls = outcome === 'error' ? 0 : 1; // успешные вызовы считаются по success
         let byCur = byRole.get(role);
         if (byCur === undefined) {

@@ -3,9 +3,11 @@
  * objects/object-XXXX.md, рантайм добывает DDL (getDdl) для edit/delete и пишет
  * файлы (create — пустой). Существующий файл не переснимается.
  */
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, mkdirSync, statSync } from 'node:fs';
+import { dirname } from 'node:path';
 import type { TSnapshotObject } from '../ports/engine-contract.js';
+import { atomicWrite } from './fs/atomic.js';
+import { checkRealpath, resolveInScope } from './fs/paths.js';
 import type { TFdDbDispatch } from './db.js';
 
 const DDL_KINDS = ['view', 'procedure', 'function', 'trigger'] as const;
@@ -30,22 +32,31 @@ function renderDefinitions(defs: TDefinition[]): string {
 
 /** Снять снапшоты. Возвращает { error } при сбое; успех — {}. */
 export async function snapshotObjects(
-    db: TFdDbDispatch,
+    db: TFdDbDispatch | null,
     taskPath: string,
     objects: TSnapshotObject[],
 ): Promise<{ error?: string }> {
     for (const o of objects) {
-        const full = join(taskPath, o.filePath);
-        if (existsSync(full)) continue;
+        const rr = resolveInScope(taskPath, o.filePath);
+        if (!rr.ok) return { error: rr.error };
+        const sc = checkRealpath(taskPath, rr.path);
+        if (!sc.ok) return { error: sc.error };
+        const full = rr.path;
+        if (existsSync(full)) {
+            if (statSync(full).isFile()) continue;
+            return { error: `E_DB_SNAPSHOT: ${o.filePath}: существует, но это не обычный файл` };
+        }
         mkdirSync(dirname(full), { recursive: true });
         if (o.action === 'create') {
-            writeFileSync(full, '', 'utf8');
+            const w = atomicWrite(full, '');
+            if (w.error !== undefined) return { error: w.error };
             continue;
         }
         if (!(DDL_KINDS as readonly string[]).includes(o.objKind)) {
             return { error: `E_DB_SNAPSHOT: ${o.obj}: obj-kind "${o.objKind}" не поддерживается getDdl (view|procedure|function|trigger)` };
         }
         const { schema, name } = splitObjectPath(o.obj);
+        if (db === null) return { error: `E_DB_SNAPSHOT: ${o.obj}: требуется соединение БД (getDdl)` };
         const r = await db.call('getDdl', { name, objectType: o.objKind, ...(schema !== undefined ? { schema } : {}) });
         if (r.error !== undefined) return { error: `E_DB_SNAPSHOT: ${o.obj}: ${r.error}` };
         const defs = (r.result as { definitions?: TDefinition[] } | undefined)?.definitions ?? [];
@@ -53,7 +64,10 @@ export async function snapshotObjects(
         for (const d of defs) {
             if (d.definition === null) return { error: `E_DB_SNAPSHOT: ${o.obj}: definition недоступен (шифрование/права)` };
         }
-        writeFileSync(full, renderDefinitions(defs), 'utf8');
+        const re = checkRealpath(taskPath, full);
+        if (!re.ok) return { error: re.error };
+        const w = atomicWrite(full, renderDefinitions(defs));
+        if (w.error !== undefined) return { error: w.error };
     }
     return {};
 }

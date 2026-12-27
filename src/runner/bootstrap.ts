@@ -5,6 +5,7 @@
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { findManifest, knowledgeRoot, loadSetting, tasksRoot } from '../adapters/config.js';
+import { isSafeRelative } from '../adapters/fs/paths.js';
 import { knowledgeFileList } from '../adapters/knowledge.js';
 import type { TRunContext } from './context.js';
 
@@ -15,6 +16,9 @@ export async function bootstrap(
     taskName: string,
     opts: { verbose: boolean; log(kind: string, detail: string): void },
 ): Promise<TBootstrapResult> {
+    if (!isSafeRelative(taskName) || taskName.includes(';') || /[\r\n\t]/.test(taskName)) {
+        return { ok: false, error: `E_TASK_NAME_INVALID: ${JSON.stringify(taskName)}` };
+    }
     const manifestPath = findManifest(cwd);
     if (manifestPath === null) {
         return { ok: false, error: `E_MANIFEST_NOT_FOUND: flowdini.yaml (поиск вверх от ${cwd})` };
@@ -29,7 +33,12 @@ export async function bootstrap(
     }
 
     const kRoot = knowledgeRoot(manifestDir, loaded.setting.root);
-    const knowledgeFiles = await knowledgeFileList(kRoot);
+    let knowledgeFiles: string[];
+    try {
+        knowledgeFiles = await knowledgeFileList(kRoot);
+    } catch (e) {
+        return { ok: false, error: `E_KNOWLEDGE_READ: ${e instanceof Error ? e.message : String(e)}` };
+    }
 
     const ctx: TRunContext = {
         taskName,
@@ -40,7 +49,7 @@ export async function bootstrap(
         setting: loaded.setting,
         secrets: loaded.secrets,
         verbose: opts.verbose,
-        log: opts.log,
+        log: (kind, detail) => opts.log(kind, loaded.secrets.redact(detail)),
         redact: (text) => loaded.secrets.redact(text),
         now: () => new Date(),
     };

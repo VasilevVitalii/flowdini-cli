@@ -5,7 +5,7 @@
  * Для существующих файлов дополнительно — realpath-containment (K7).
  */
 import { realpathSync } from 'node:fs';
-import { resolve, sep } from 'node:path';
+import { dirname, resolve, sep } from 'node:path';
 
 export type TPathResult = { ok: true; path: string } | { ok: false; error: string };
 
@@ -37,14 +37,39 @@ export function resolveInScope(scopeRoot: string, rel: string): TPathResult {
     return { ok: true, path: p };
 }
 
-/** realpath-containment: если файл существует — проверить, что его настоящий путь в скоупе. */
-export function checkRealpath(scopeRoot: string, absPath: string): TPathResult | null {
-    let rp: string;
+/** Канонический корень скоупа: realpath, если существует; иначе лексический resolve. */
+function canonicalRoot(scopeRoot: string): string {
     try {
-        rp = realpathSync(absPath);
+        return realpathSync(scopeRoot);
     } catch {
-        return null; // файла нет — нечего проверять (для записи)
+        return resolve(scopeRoot);
     }
-    if (!contains(resolve(scopeRoot), rp)) return { ok: false, error: `${E_OUT}: ${absPath} (symlink)` };
-    return { ok: true, path: rp };
+}
+
+/**
+ * realpath-containment. Канонизирует корень, затем поднимается от `absPath` вверх
+ * до ближайшего существующего компонента, realpathSync его и проверяет вложенность
+ * в корень. Покрывает: конечный симлинк, симлинк-каталог в середине пути, запись
+ * нового файла в каталог-симлинк (ближайший существующий предок = каталог).
+ */
+export function checkRealpath(scopeRoot: string, absPath: string): TPathResult {
+    const rootReal = canonicalRoot(scopeRoot);
+    let probe = absPath;
+    for (;;) {
+        let rp: string;
+        try {
+            rp = realpathSync(probe);
+        } catch (e) {
+            const code = e instanceof Error ? (e as NodeJS.ErrnoException).code : undefined;
+            if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+                return { ok: false, error: `${E_OUT}: ${absPath} (unresolvable)` };
+            }
+            const parent = dirname(probe);
+            if (parent === probe) return { ok: false, error: `${E_OUT}: ${absPath}` };
+            probe = parent;
+            continue;
+        }
+        if (!contains(rootReal, rp)) return { ok: false, error: `${E_OUT}: ${absPath} (symlink)` };
+        return { ok: true, path: rp };
+    }
 }

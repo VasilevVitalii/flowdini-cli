@@ -79,24 +79,40 @@ export function priceRow(
     task: string,
     now: Date,
     outcome: TPriceOutcome,
+    tariffModel?: string,
 ): TFdPriceRow | null {
     const u = usage ?? {};
     const promptTokens = u.prompt_tokens ?? 0;
     const completionTokens = u.completion_tokens ?? 0;
     const ts = priceStamp(now);
+    const tm = tariffModel ?? model;
+    if (isDeepSeek(baseUrl)) {
+        // DeepSeek: цена из токенов (success и error — оплаченные токены считаются).
+        return { ts, task, role, model, promptTokens, completionTokens, cost: deepseekCostUsd(u, tm, now), currency: 'USD', outcome };
+    }
     if (outcome === 'success') {
-        if (isDeepSeek(baseUrl)) {
-            return { ts, task, role, model, promptTokens, completionTokens, cost: deepseekCostUsd(u, model, now), currency: 'USD', outcome };
-        }
         const cost = u.cost;
         if (cost === undefined || cost === null) return null;
+        return { ts, task, role, model, promptTokens, completionTokens, cost, currency: 'RUR', outcome };
+    }
+    // error без готовой цены — факт попытки cost 0; с ценой (оплаченный мусор) — учитываем.
+    const cost = u.cost;
+    if (cost !== undefined && cost !== null) {
         return { ts, task, role, model, promptTokens, completionTokens, cost, currency: 'RUR', outcome };
     }
     return { ts, task, role, model, promptTokens, completionTokens, cost: 0, currency: '', outcome };
 }
 
+/** Экранирование CSV-поля (кавычки, разделитель, переводы строк). */
+function csvField(s: string): string {
+    if (/[";\r\n]/.test(s)) return '"' + s.replace(/"/g, '""') + '"';
+    return s;
+}
+
 export function formatPriceRow(r: TFdPriceRow): string {
-    return `${r.ts};${r.task};${r.role};${r.model};${r.promptTokens};${r.completionTokens};${formatCost(r.cost)};${r.currency};${r.outcome}\n`;
+    return [r.ts, r.task, r.role, r.model, String(r.promptTokens), String(r.completionTokens), String(r.cost), r.currency, r.outcome]
+        .map(csvField)
+        .join(';') + '\n';
 }
 
 /** Путь файла учёта: `<root>/.flowdini/price.csv`. */

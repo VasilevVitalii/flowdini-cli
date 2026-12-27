@@ -26,7 +26,7 @@ function asError(e: unknown): string {
 /** realpath-containment для существующего файла (защита от symlink-эскапа). */
 function guardSymlink(ctx: TRunContext, absPath: string): string | undefined {
     const rp = checkRealpath(ctx.taskPath, absPath);
-    return rp !== null && !rp.ok ? rp.error : undefined;
+    return rp.ok ? undefined : rp.error;
 }
 
 export async function fileRead(ctx: TRunContext, arg: TStepCommandFileReadArg): Promise<TStepCommandFileReadRes> {
@@ -35,7 +35,7 @@ export async function fileRead(ctx: TRunContext, arg: TStepCommandFileReadArg): 
             return { error: `E_KNOWLEDGE_OUT_OF_SCOPE: ${arg.fullFileName}` };
         }
         const text = await readKnowledgeFile(ctx.knowledgeRoot, arg.fullFileName);
-        if (text === null) return { error: `E_FILE_READ: ${arg.fullFileName}` };
+        if (text === null) return { text: '' };
         return { text };
     }
     const r = resolveInScope(ctx.taskPath, arg.fullFileName);
@@ -47,6 +47,8 @@ export async function fileRead(ctx: TRunContext, arg: TStepCommandFileReadArg): 
         const bytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
         return { text: toText(arg.fullFileName, bytes) };
     } catch (e) {
+        const code = (e as NodeJS.ErrnoException).code;
+        if (code === 'ENOENT') return { text: '' };
         return { error: `E_FILE_READ: ${asError(e)}` };
     }
 }

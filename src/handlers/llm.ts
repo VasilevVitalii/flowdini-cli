@@ -18,10 +18,10 @@ function sleep(ms: number): Promise<void> {
 }
 
 /** Записать расход (success — с usage; error — фиксируем попытку, cost 0). */
-function record(ctx: TRunContext, role: string, modelName: string, baseUrl: string, usage: TFdUsage | undefined, outcome: 'success' | 'error'): void {
-    const row = priceRow(usage, modelName, baseUrl, role, ctx.taskName, ctx.now(), outcome);
-    if (row === null) return;
+function record(ctx: TRunContext, role: string, modelName: string, baseUrl: string, usage: TFdUsage | undefined, outcome: 'success' | 'error', tariffModel?: string): void {
     try {
+        const row = priceRow(usage, modelName, baseUrl, role, ctx.taskName, ctx.now(), outcome, tariffModel);
+        if (row === null) return;
         appendPriceRow(priceFilePath(ctx.projectRoot), row);
     } catch {
         /* ошибка учёта не роняет прогон */
@@ -37,11 +37,11 @@ export async function llmCall(ctx: TRunContext, arg: TStepCommandLlmArg): Promis
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
         try {
             const { message, usage } = await chat(rm.baseUrl, rm.apiKey, rm.vendorModel, messages, arg.tools);
-            record(ctx, arg.role, rm.name, rm.baseUrl, usage, 'success');
+            record(ctx, arg.role, rm.name, rm.baseUrl, usage, 'success', rm.vendorModel);
             return { text: message.content ?? undefined, toolCalls: message.tool_calls };
         } catch (e) {
             const retryable = e instanceof FdLlmError && e.retryable;
-            record(ctx, arg.role, rm.name, rm.baseUrl, undefined, 'error');
+            record(ctx, arg.role, rm.name, rm.baseUrl, e instanceof FdLlmError ? e.usage : undefined, 'error', rm.vendorModel);
             if (!retryable || attempt === MAX_ATTEMPTS) {
                 return { error: ctx.redact(`E_LLM: ${asMessage(e)}`) };
             }

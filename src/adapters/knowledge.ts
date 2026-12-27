@@ -5,7 +5,7 @@
  */
 import { readFile, realpath } from 'node:fs/promises';
 import { isTextFile, listFiles } from './fs/list.js';
-import { resolveInScope } from './fs/paths.js';
+import { checkRealpath, resolveInScope } from './fs/paths.js';
 import { extractDocxText } from './docx.js';
 import { xlsxToTsv } from './xlsx.js';
 
@@ -44,6 +44,8 @@ export async function readKnowledgeFile(root: string | null, rel: string): Promi
     if (rr === null) return null;
     const r = resolveInScope(rr, rel);
     if (!r.ok) return null;
+    const c = checkRealpath(rr, r.path);
+    if (!c.ok) return null;
     try {
         const buf = await readFile(r.path);
         return toText(rel, new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength));

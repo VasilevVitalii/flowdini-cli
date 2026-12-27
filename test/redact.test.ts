@@ -8,6 +8,18 @@ describe('scanSecrets', () => {
         expect(out.has('sk-123456')).toBe(true);
     });
 
+    it('inline-стиль (flow map) с кавычками', () => {
+        const out = new Set<string>();
+        scanSecrets('provider:\n  v1: { api-key: "sk-inline-123", base-url: "https://x" }\n', out);
+        expect(out.has('sk-inline-123')).toBe(true);
+    });
+
+    it('значение с trailing-комментарием и кавычками', () => {
+        const out = new Set<string>();
+        scanSecrets('password: "db-pass-42" # dev\n', out);
+        expect(out.has('db-pass-42')).toBe(true);
+    });
+
     it('ключ с дефисом password и незакавыченным значением', () => {
         const out = new Set<string>();
         scanSecrets('db:\n  src:\n    password: supersecret1\n', out);
@@ -44,11 +56,12 @@ describe('SecretRegistry', () => {
         expect(r.redact('token=abcd1234')).toBe('token=[REDACTED]');
     });
 
-    it('пустое значение не добавляется', () => {
+    it('короткие (<4) значения не добавляются; точные — да', () => {
         const r = new SecretRegistry();
-        r.addValue('${ENV}');
-        r.addValue('<...>');
+        r.addValue('');
         r.addValue('abc');
         expect(r.count).toBe(0);
+        r.addValue('<...>'); // точное значение из парсера регистрируется (без эвристики заглушек)
+        expect(r.count).toBe(1);
     });
 });

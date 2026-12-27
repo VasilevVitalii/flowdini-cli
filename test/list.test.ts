@@ -33,7 +33,7 @@ describe('listFiles', () => {
             writeFileSync(join(dir, 'ok.md'), 'x');
             writeFileSync(join(dir, 'price.csv'), 'x');
             writeFileSync(join(dir, 'crash.log'), 'x');
-            writeFileSync(join(dir, 'tmp.fd-tmp'), 'x');
+            writeFileSync(join(dir, '.fd-tmp-ab12cd'), 'x');
             const files = await listFiles(dir);
             expect(files).toEqual(['ok.md']);
         } finally {

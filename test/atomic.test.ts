@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { atomicAppend, atomicDelete, atomicWrite } from '../src/adapters/fs/atomic.js';
@@ -41,6 +41,18 @@ describe('atomicAppend', () => {
             atomicAppend(p, 'line1\n');
             atomicAppend(p, 'line2\n');
             expect(readFileSync(p, 'utf8')).toBe('line1\nline2\n');
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it('ошибка чтения (не ENOENT) → error, файл не тронут', () => {
+        const dir = tmp();
+        try {
+            const p = join(dir, 'blocked');
+            mkdirSync(p); // каталог: readFileSync даст EISDIR, а не ENOENT
+            const r = atomicAppend(p, 'x');
+            expect(r.error).toBeDefined();
         } finally {
             rmSync(dir, { recursive: true, force: true });
         }

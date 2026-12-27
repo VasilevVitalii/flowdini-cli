@@ -17,6 +17,10 @@ export async function run(cwd: string, taskName: string, output: TCliOutput, ver
     }
     const res = await runStep(b.ctx);
     if (res.ok) {
+        if (b.ctx.crashReason !== undefined) {
+            output.error(b.ctx.redact(`crash: ${b.ctx.crashReason}`));
+            return 1;
+        }
         output.info(`готово: ${taskName}`);
         return 0;
     }

@@ -29,4 +29,6 @@ export interface TRunContext {
     redact(text: string): string;
     /** Часы (инжектируются для тестов). */
     now(): Date;
+    /** Причина crash (заполняется обработчиком crash; run завершается кодом 1). */
+    crashReason?: string;
 }
