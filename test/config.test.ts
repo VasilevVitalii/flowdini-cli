@@ -1,352 +1,192 @@
 import { describe, it, expect } from 'vitest';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import {
-  parseProviderConfig,
-  parseModelConfig,
-  parseRoleConfig,
-  parseDbConfig,
-  parseManifest,
-  findManifest,
-  validateModelConfig,
-  validateDbConfig,
-  resolveModel,
-  resolveRole,
-  roleDbAllow,
-} from '../src/config.js';
+import { findManifest, knowledgeRoot, loadSetting, resolveModelForRole, tasksRoot } from '../src/adapters/config.js';
 
-describe('parseProviderConfig', () => {
-  it('парсит валидный конфиг', () => {
-    const cfg = parseProviderConfig(
-      'provider:\n  deepseek:\n    base-url: https://api.deepseek.com/v1\n    api-key: sk-test\n',
-    );
-    expect(cfg.provider.deepseek.baseUrl).toBe('https://api.deepseek.com/v1');
-    expect(cfg.provider.deepseek.apiKey).toBe('sk-test');
-  });
+function writeConfigs(dir: string, overrides: Record<string, string> = {}): void {
+    const defaults: Record<string, string> = {
+        'flowdini.yaml': [
+            'spec-conf: fd.spec.yaml',
+            'provider-conf: fd.provider.yaml',
+            'model-conf: fd.model.yaml',
+            'role-conf: fd.role.yaml',
+            'db-conf: fd.db.yaml',
+            'task-dir: tasks',
+            'knowledge-dir: knowledge',
+        ].join('\n'),
+        'fd.spec.yaml': 'spec: {}\n',
+        'fd.provider.yaml': 'provider:\n  deepseek:\n    base-url: https://api.deepseek.com\n    api-key: sk-secret-123\n',
+        'fd.model.yaml': 'model:\n  deepseek-v4-pro:\n    vendor: deepseek\n    vendor-model: deepseek-chat\n',
+        'fd.role.yaml': 'role:\n  AI.WRITER:\n    model: deepseek-v4-pro\n',
+        'fd.db.yaml': 'db:\n  src:\n    kind: mssql\n    host: localhost\n    login: sa\n    password: db-pass-42\n',
+    };
+    for (const [name, content] of Object.entries({ ...defaults, ...overrides })) {
+        writeFileSync(join(dir, name), content);
+    }
+}
 
-  it('пустой текст → пустые вендоры', () => {
-    expect(parseProviderConfig('').provider).toEqual({});
-  });
-
-  it('без baseUrl → ошибка', () => {
-    expect(() => parseProviderConfig('provider:\n  x:\n    api-key: k\n')).toThrow(/base-url/);
-  });
-
-  it('без apiKey → ошибка', () => {
-    expect(() => parseProviderConfig('provider:\n  x:\n    base-url: u\n')).toThrow(/api-key/);
-  });
-
-  it('корень не объект → ошибка', () => {
-    expect(() => parseProviderConfig('- a\n')).toThrow(/root/);
-  });
-
-  it('вендор не объект (null) → ошибка', () => {
-    expect(() => parseProviderConfig('provider:\n  x: null\n')).toThrow(/must be an object/);
-  });
-
-  it('неизвестный ключ верхнего уровня → ошибка', () => {
-    expect(() => parseProviderConfig('provider: {}\nmodels: {}\n')).toThrow(/unknown key/);
-  });
-});
-
-describe('parseModelConfig', () => {
-  it('парсит валидный конфиг (vendorModel по умолчанию отсутствует)', () => {
-    const cfg = parseModelConfig('model:\n  deepseek-v4-pro:\n    vendor: deepseek\n');
-    expect(cfg.model['deepseek-v4-pro'].vendor).toBe('deepseek');
-    expect(cfg.model['deepseek-v4-pro'].vendorModel).toBeUndefined();
-  });
-
-  it('парсит алиас vendorModel', () => {
-    const cfg = parseModelConfig(
-      'model:\n  claude-sonnet:\n    vendor: routerai\n    vendor-model: ~anthropic/claude-sonnet-latest\n',
-    );
-    expect(cfg.model['claude-sonnet'].vendorModel).toBe('~anthropic/claude-sonnet-latest');
-  });
-
-  it('пустой текст → пустые модели', () => {
-    expect(parseModelConfig('').model).toEqual({});
-  });
-
-  it('без vendor → ошибка', () => {
-    expect(() => parseModelConfig('model:\n  x:\n    vendor-model: m\n')).toThrow(/vendor/);
-  });
-
-  it('пустой vendorModel → ошибка', () => {
-    expect(() => parseModelConfig('model:\n  x:\n    vendor: v\n    vendor-model: ""\n')).toThrow(/vendor-model/);
-  });
-
-  it('корень не объект → ошибка', () => {
-    expect(() => parseModelConfig('- a\n')).toThrow(/root/);
-  });
-
-  it('модель не объект (null) → ошибка', () => {
-    expect(() => parseModelConfig('model:\n  x: null\n')).toThrow(/must be an object/);
-  });
-
-  it('неизвестный ключ верхнего уровня → ошибка', () => {
-    expect(() => parseModelConfig('model: {}\nprovider: {}\n')).toThrow(/unknown key/);
-  });
-});
-
-describe('resolveModel', () => {
-  it('резолвит модель, обрезает трейлинг-слеш, vendorModel = наше имя по умолчанию', () => {
-    const pc = parseProviderConfig('provider:\n  p:\n    base-url: https://x/v1/\n    api-key: k\n');
-    const mc = parseModelConfig('model:\n  m1:\n    vendor: p\n');
-    expect(resolveModel(pc, mc, 'm1')).toEqual({ baseUrl: 'https://x/v1', apiKey: 'k', vendorModel: 'm1' });
-  });
-
-  it('подставляет vendorModel-алиас', () => {
-    const pc = parseProviderConfig('provider:\n  p:\n    base-url: https://x/v1\n    api-key: k\n');
-    const mc = parseModelConfig('model:\n  claude-sonnet:\n    vendor: p\n    vendor-model: ~a/claude\n');
-    expect(resolveModel(pc, mc, 'claude-sonnet')).toEqual({
-      baseUrl: 'https://x/v1',
-      apiKey: 'k',
-      vendorModel: '~a/claude',
-    });
-  });
-
-  it('модель не закреплена → null', () => {
-    const pc = parseProviderConfig('provider:\n  p:\n    base-url: https://x\n    api-key: k\n');
-    const mc = parseModelConfig('model:\n  m1:\n    vendor: p\n');
-    expect(resolveModel(pc, mc, 'm2')).toBeNull();
-  });
-
-  it('vendor не существует → ошибка', () => {
-    const pc = parseProviderConfig('provider:\n  p:\n    base-url: https://x\n    api-key: k\n');
-    const mc = parseModelConfig('model:\n  m1:\n    vendor: ghost\n');
-    expect(() => resolveModel(pc, mc, 'm1')).toThrow(/ghost/);
-  });
-});
-
-describe('validateModelConfig', () => {
-  it('все vendor существуют → пусто', () => {
-    const pc = parseProviderConfig('provider:\n  p:\n    base-url: https://x\n    api-key: k\n');
-    const mc = parseModelConfig('model:\n  m1:\n    vendor: p\n');
-    expect(validateModelConfig(mc, pc)).toEqual([]);
-  });
-
-  it('vendor не существует → ошибка', () => {
-    const pc = parseProviderConfig('provider: {}\n');
-    const mc = parseModelConfig('model:\n  m1:\n    vendor: ghost\n');
-    expect(validateModelConfig(mc, pc)).toEqual([
-      { name: 'm1', error: 'vendor "ghost" not found in fd.provider.yaml' },
-    ]);
-  });
-});
-
-describe('parseRoleConfig', () => {
-  it('парсит роль → модель + права DB', () => {
-    const cfg = parseRoleConfig(
-      'role:\n  AI.CODER:\n    model: deepseek-v4-pro\n    db:\n      allow-tool: [execSql, getDdl]\n',
-    );
-    expect(cfg.role['AI.CODER'].model).toBe('deepseek-v4-pro');
-    expect(cfg.role['AI.CODER'].db?.allowTool).toEqual(['execSql', 'getDdl']);
-  });
-
-  it('роль без db → db undefined', () => {
-    const cfg = parseRoleConfig('role:\n  AI.WRITER:\n    model: deepseek-v4-pro\n');
-    expect(cfg.role['AI.WRITER'].db).toBeUndefined();
-  });
-
-  it('пустой текст → пустые роли', () => {
-    expect(parseRoleConfig('').role).toEqual({});
-  });
-
-  it('без model → ошибка', () => {
-    expect(() => parseRoleConfig('role:\n  AI.CODER: {}\n')).toThrow(/model/);
-  });
-
-  it('неизвестный ключ верхнего уровня → ошибка', () => {
-    expect(() => parseRoleConfig('role: {}\nmodel: {}\n')).toThrow(/unknown key/);
-  });
-
-  it('allow-tool не массив строк → ошибка', () => {
-    expect(() =>
-      parseRoleConfig('role:\n  AI.CODER:\n    model: m\n    db:\n      allow-tool: [1]\n'),
-    ).toThrow(/array of strings/);
-  });
-
-  it('db: неизвестный ключ → ошибка', () => {
-    expect(() =>
-      parseRoleConfig('role:\n  AI.CODER:\n    model: m\n    db:\n      allow: [execSql]\n'),
-    ).toThrow(/unknown key/);
-  });
-});
-
-describe('resolveRole', () => {
-  const cfg = parseRoleConfig(
-    'role:\n  AI.CODER:\n    model: base\n    db:\n      allow-tool: [execSql]\n' +
-      '  AI.CODER.JUNIOR:\n    model: junior\n' +
-      '  AI.CODER.SENIOR:\n    model: senior\n    db:\n      allow-tool: [getDdl]\n',
-  );
-
-  it('INSTANCE без своей записи наследует model/db от FUNC', () => {
-    const r = resolveRole(cfg, 'AI.CODER.APPRENTICE')!;
-    expect(r.model).toBe('base');
-    expect(r.db?.allowTool).toEqual(['execSql']);
-  });
-
-  it('INSTANCE со своей записью: model свой, db (отсутствует) от FUNC', () => {
-    const r = resolveRole(cfg, 'AI.CODER.JUNIOR')!;
-    expect(r.model).toBe('junior');
-    expect(r.db?.allowTool).toEqual(['execSql']);
-  });
-
-  it('db у INSTANCE задан — заменяет FUNC целиком (allow-tool не объединяется)', () => {
-    const r = resolveRole(cfg, 'AI.CODER.SENIOR')!;
-    expect(r.model).toBe('senior');
-    expect(r.db?.allowTool).toEqual(['getDdl']);
-  });
-
-  it('нет ни INSTANCE, ни FUNC → undefined', () => {
-    expect(resolveRole(cfg, 'AI.UNKNOWN')).toBeUndefined();
-  });
-});
-
-describe('roleDbAllow', () => {
-  it('возвращает db.allow-tool роли', () => {
-    const r = parseRoleConfig(
-      'role:\n  AI.CODER:\n    model: m\n    db:\n      allow-tool: [a, b]\n',
-    ).role['AI.CODER'];
-    expect(roleDbAllow(r)).toEqual(['a', 'b']);
-  });
-
-  it('без db → пустой список', () => {
-    const r = parseRoleConfig('role:\n  AI.WRITER:\n    model: m\n').role['AI.WRITER'];
-    expect(roleDbAllow(r)).toEqual([]);
-  });
-});
-
-describe('parseDbConfig', () => {
-  it('парсит mssql с прямыми настройками коннекта (login/base → server/auth)', () => {
-    const cfg = parseDbConfig(
-      'db:\n  connection:\n    kind: mssql\n    host: 192.168.1.50\n    port: 18202\n    login: u\n    password: p\n    base: test\n',
-    );
-    const c = cfg.db.connection.param;
-    expect(c.kind).toBe('mssql');
-    expect(c).toEqual({
-      kind: 'mssql',
-      server: '192.168.1.50',
-      port: 18202,
-      database: 'test',
-      auth: { kind: 'mssql', user: 'u', password: 'p' },
-    });
-    expect(cfg.db.connection.name).toBe('test');
-  });
-
-  it('mssql без base → database undefined, name undefined', () => {
-    const cfg = parseDbConfig('db:\n  connection:\n    kind: mssql\n    host: h\n    login: u\n    password: p\n');
-    expect(cfg.db.connection.param).toMatchObject({ kind: 'mssql', database: undefined });
-    expect(cfg.db.connection.name).toBeUndefined();
-  });
-
-  it('pg: base обязателен', () => {
-    expect(() => parseDbConfig('db:\n  connection:\n    kind: pg\n    host: h\n    login: u\n    password: p\n')).toThrow(/base/);
-  });
-
-  it('ora: service обязателен, name = service', () => {
-    const cfg = parseDbConfig('db:\n  connection:\n    kind: ora\n    host: h\n    login: u\n    password: p\n    service: FREEPDB1\n');
-    expect(cfg.db.connection.param).toMatchObject({ kind: 'ora', host: 'h', service: 'FREEPDB1', user: 'u', password: 'p' });
-    expect(cfg.db.connection.name).toBe('FREEPDB1');
-  });
-
-  it('неизвестный kind → ошибка', () => {
-    expect(() => parseDbConfig('db:\n  connection:\n    kind: mysql\n    host: h\n    login: u\n    password: p\n')).toThrow(/kind/);
-  });
-
-  it('пустой текст → пустой каталог', () => {
-    expect(parseDbConfig('').db).toEqual({});
-  });
-
-  it('неизвестный ключ сервера → ошибка', () => {
-    expect(() => parseDbConfig('db:\n  connection:\n    server: s\n')).toThrow(/unknown key/);
-  });
-
-  it('host не строка → ошибка', () => {
-    expect(() => parseDbConfig('db:\n  connection:\n    kind: pg\n    host: [1]\n    login: u\n    password: p\n')).toThrow(/host/);
-  });
-
-  it('port не целое → ошибка', () => {
-    expect(() => parseDbConfig('db:\n  connection:\n    kind: pg\n    host: h\n    port: 1.5\n    login: u\n    password: p\n')).toThrow(/port/);
-  });
-});
-
-describe('validateDbConfig', () => {
-  it('валидные инструменты — ошибок нет', () => {
-    const role = parseRoleConfig('role:\n  AI.CODER:\n    model: m\n    db:\n      allow-tool: [execSql, getDdl]\n');
-    expect(validateDbConfig(role)).toEqual([]);
-  });
-
-  it('неизвестный инструмент → ошибка (fail-closed)', () => {
-    const role = parseRoleConfig('role:\n  AI.CODER:\n    model: m\n    db:\n      allow-tool: [execSql, dropTable]\n');
-    const errs = validateDbConfig(role);
-    expect(errs).toHaveLength(1);
-    expect(errs[0].name).toBe('AI.CODER');
-    expect(errs[0].error).toMatch(/dropTable/);
-  });
-});
-
-describe('parseManifest', () => {
-  it('парсит полный манифест', () => {
-    const m = parseManifest(
-      'spec-conf: flowdini/fd.spec.yaml\nprovider-conf: flowdini/fd.provider.yaml\nmodel-conf: flowdini/fd.model.yaml\nrole-conf: flowdini/fd.role.yaml\ndb-conf: flowdini/fd.db.yaml\ntask-dir: tasks\nknowledge-dir: flowdini/knowledge\n',
-    );
-    expect(m.specConf).toBe('flowdini/fd.spec.yaml');
-    expect(m.providerConf).toBe('flowdini/fd.provider.yaml');
-    expect(m.modelConf).toBe('flowdini/fd.model.yaml');
-    expect(m.roleConf).toBe('flowdini/fd.role.yaml');
-    expect(m.dbConf).toBe('flowdini/fd.db.yaml');
-    expect(m.taskDir).toBe('tasks');
-    expect(m.knowledgeDir).toBe('flowdini/knowledge');
-  });
-
-  it('минимальный манифест (без опций)', () => {
-    const m = parseManifest('spec-conf: a\nprovider-conf: b\nmodel-conf: c\nrole-conf: d\ndb-conf: e\n');
-    expect(m.taskDir).toBeUndefined();
-    expect(m.knowledgeDir).toBeUndefined();
-  });
-
-  it('пустой текст → ошибка', () => {
-    expect(() => parseManifest('')).toThrow(/manifest/);
-  });
-
-  it('неизвестный ключ (connection) → ошибка', () => {
-    expect(() =>
-      parseManifest('spec-conf: a\nprovider-conf: b\nmodel-conf: c\nrole-conf: d\ndb-conf: e\nconnection: aw\n'),
-    ).toThrow(/unknown key "connection"/);
-  });
-
-  it('обязательный путь отсутствует → ошибка', () => {
-    expect(() => parseManifest('spec-conf: a\nprovider-conf: b\nmodel-conf: c\nrole-conf: d\n')).toThrow(/db-conf/);
-  });
-
-  it('task пустая строка → ошибка', () => {
-    expect(() => parseManifest('spec-conf: a\nprovider-conf: b\nmodel-conf: c\nrole-conf: d\ndb-conf: e\ntask-dir: \n')).toThrow(/task-dir/);
-  });
-});
+function tmp(): string {
+    return mkdtempSync(join(tmpdir(), 'fd-config-'));
+}
 
 describe('findManifest', () => {
-  it('находит flowdini.yaml вверх от подкаталога', () => {
-    const root = mkdtempSync(join(tmpdir(), 'fd-manifest-'));
-    try {
-      const sub = join(root, 'a', 'b');
-      mkdirSync(sub, { recursive: true });
-      writeFileSync(join(root, 'flowdini.yaml'), 'spec-conf: s\nprovider-conf: p\nmodel-conf: m\nrole-conf: r\ndb-conf: db\n');
-      expect(findManifest(sub)).toBe(join(root, 'flowdini.yaml'));
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
+    it('находит flowdini.yaml вверх от подкаталога', () => {
+        const dir = tmp();
+        try {
+            writeConfigs(dir);
+            mkdirSync(join(dir, 'tasks', 't'), { recursive: true });
+            expect(findManifest(join(dir, 'tasks', 't'))).toBe(join(dir, 'flowdini.yaml'));
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
 
-  it('нет манифеста → null', () => {
-    const root = mkdtempSync(join(tmpdir(), 'fd-nomanifest-'));
-    try {
-      const sub = join(root, 'x', 'y');
-      mkdirSync(sub, { recursive: true });
-      expect(findManifest(sub)).toBeNull();
-    } finally {
-      rmSync(root, { recursive: true, force: true });
+    it('null, когда манифеста нет', () => {
+        const dir = tmp();
+        try {
+            expect(findManifest(dir)).toBeNull();
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+});
+
+describe('loadSetting', () => {
+    it('собирает шесть конфигов и извлекает секреты', () => {
+        const dir = tmp();
+        try {
+            writeConfigs(dir);
+            const r = loadSetting(join(dir, 'flowdini.yaml'));
+            expect(r.ok).toBe(true);
+            if (!r.ok) return;
+            expect(r.setting.fdProvider.provider.deepseek.baseUrl).toBe('https://api.deepseek.com');
+            expect(r.setting.fdModel.model['deepseek-v4-pro'].vendor).toBe('deepseek');
+            expect(r.setting.fdRole.role['AI.WRITER'].model).toBe('deepseek-v4-pro');
+            expect(r.setting.fdDb.db.src.kind).toBe('mssql');
+            expect(r.secrets.count).toBeGreaterThanOrEqual(2); // api-key + db password
+            expect(r.secrets.redact('key=sk-secret-123')).toBe('key=[REDACTED]');
+            // toSetting → TSetting для движка
+            const s = r.setting.toSetting();
+            expect(s.root).toBeDefined();
+            expect(s.fdProvider).toBeDefined();
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it('отсутствующий конфиг → E_CONFIG_READ', () => {
+        const dir = tmp();
+        try {
+            writeConfigs(dir);
+            rmSync(join(dir, 'fd.db.yaml'));
+            const r = loadSetting(join(dir, 'flowdini.yaml'));
+            expect(r.ok).toBe(false);
+            if (!r.ok) expect(r.error).toContain('E_CONFIG_READ');
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it('вендор модели не задекларирован → E_MODEL_VENDOR', () => {
+        const dir = tmp();
+        try {
+            writeConfigs(dir, {
+                'fd.model.yaml': 'model:\n  m:\n    vendor: ghost\n',
+            });
+            const r = loadSetting(join(dir, 'flowdini.yaml'));
+            expect(r.ok).toBe(false);
+            if (!r.ok) expect(r.error).toContain('E_MODEL_VENDOR');
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+});
+
+describe('resolveModelForRole', () => {
+    function setting() {
+        const dir = tmp();
+        writeConfigs(dir);
+        const r = loadSetting(join(dir, 'flowdini.yaml'));
+        if (!r.ok) throw new Error('bad fixture');
+        return { dir, r };
     }
-  });
+
+    it('роль → модель → вендор', () => {
+        const { dir, r } = setting();
+        try {
+            const m = resolveModelForRole(r.setting, 'AI.WRITER');
+            expect('error' in m).toBe(false);
+            if (!('error' in m)) {
+                expect(m.name).toBe('deepseek-v4-pro');
+                expect(m.baseUrl).toBe('https://api.deepseek.com');
+                expect(m.vendorModel).toBe('deepseek-chat');
+            }
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it('нет роли → E_ROLE_MODEL', () => {
+        const { dir, r } = setting();
+        try {
+            const m = resolveModelForRole(r.setting, 'AI.NOBODY');
+            expect('error' in m).toBe(true);
+            if ('error' in m) expect(m.error).toContain('E_ROLE_MODEL');
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it('FUNC-наследование (AI.CODER.SENIOR → AI.CODER)', () => {
+        const dir = tmp();
+        try {
+            writeConfigs(dir, {
+                'fd.role.yaml': 'role:\n  AI.CODER:\n    model: deepseek-v4-pro\n',
+            });
+            const r = loadSetting(join(dir, 'flowdini.yaml'));
+            if (!r.ok) throw new Error('bad fixture');
+            const m = resolveModelForRole(r.setting, 'AI.CODER.SENIOR');
+            expect('error' in m).toBe(false);
+            if (!('error' in m)) expect(m.name).toBe('deepseek-v4-pro');
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+});
+
+describe('tasksRoot / knowledgeRoot', () => {
+    it('пути относительно каталога манифеста', () => {
+        const dir = tmp();
+        try {
+            writeConfigs(dir);
+            const r = loadSetting(join(dir, 'flowdini.yaml'));
+            if (!r.ok) throw new Error('bad fixture');
+            expect(tasksRoot(dir, r.setting.root)).toBe(join(dir, 'tasks'));
+            expect(knowledgeRoot(dir, r.setting.root)).toBe(join(dir, 'knowledge'));
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it('knowledge-dir не задан → null; task-dir по умолчанию tasks', () => {
+        const dir = tmp();
+        try {
+            writeConfigs(dir, {
+                'flowdini.yaml': [
+                    'spec-conf: fd.spec.yaml',
+                    'provider-conf: fd.provider.yaml',
+                    'model-conf: fd.model.yaml',
+                    'role-conf: fd.role.yaml',
+                    'db-conf: fd.db.yaml',
+                ].join('\n'),
+            });
+            const r = loadSetting(join(dir, 'flowdini.yaml'));
+            if (!r.ok) throw new Error('bad fixture');
+            expect(knowledgeRoot(dir, r.setting.root)).toBeNull();
+            expect(tasksRoot(dir, r.setting.root)).toBe(join(dir, 'tasks'));
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
 });

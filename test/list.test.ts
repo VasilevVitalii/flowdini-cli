@@ -1,0 +1,75 @@
+import { describe, it, expect } from 'vitest';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { isTextFile, listFiles } from '../src/adapters/fs/list.js';
+
+function tmp(): string {
+    return mkdtempSync(join(tmpdir(), 'fd-list-'));
+}
+
+describe('listFiles', () => {
+    it('рекурсивный детерминированный листинг, исключает node_modules/.git', async () => {
+        const dir = tmp();
+        try {
+            writeFileSync(join(dir, 'b.md'), 'x');
+            writeFileSync(join(dir, 'a.sql'), 'x');
+            mkdirSync(join(dir, 'sub'));
+            writeFileSync(join(dir, 'sub', 'c.txt'), 'x');
+            mkdirSync(join(dir, 'node_modules'));
+            writeFileSync(join(dir, 'node_modules', 'skip.js'), 'x');
+            mkdirSync(join(dir, '.git'));
+            writeFileSync(join(dir, '.git', 'config'), 'x');
+            const files = await listFiles(dir);
+            expect(files).toEqual(['a.sql', 'b.md', 'sub/c.txt']);
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it('исключает артефакты CLI (price.csv, crash.log, *.fd-tmp)', async () => {
+        const dir = tmp();
+        try {
+            writeFileSync(join(dir, 'ok.md'), 'x');
+            writeFileSync(join(dir, 'price.csv'), 'x');
+            writeFileSync(join(dir, 'crash.log'), 'x');
+            writeFileSync(join(dir, 'tmp.fd-tmp'), 'x');
+            const files = await listFiles(dir);
+            expect(files).toEqual(['ok.md']);
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it('filter ограничивает список (isTextFile)', async () => {
+        const dir = tmp();
+        try {
+            writeFileSync(join(dir, 'a.md'), 'x');
+            writeFileSync(join(dir, 'b.js'), 'x');
+            const files = await listFiles(dir, isTextFile);
+            expect(files).toEqual(['a.md']);
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+});
+
+describe('isTextFile', () => {
+    it('конвертируемые расширения', () => {
+        expect(isTextFile('a.md')).toBe(true);
+        expect(isTextFile('a.yaml')).toBe(true);
+        expect(isTextFile('a.json')).toBe(true);
+        expect(isTextFile('a.sql')).toBe(true);
+        expect(isTextFile('a.docx')).toBe(true);
+        expect(isTextFile('a.xlsx')).toBe(true);
+    });
+
+    it('неконвертируемые и без расширения', () => {
+        expect(isTextFile('a.js')).toBe(false);
+        expect(isTextFile('Makefile')).toBe(false);
+    });
+
+    it('регистронезависимо', () => {
+        expect(isTextFile('a.MD')).toBe(true);
+    });
+});

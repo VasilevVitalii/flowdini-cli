@@ -1,0 +1,66 @@
+/**
+ * Обработчики БД (v5 §4.7): dbCall + dbSnapshot. Соединение открывается лениво при
+ * первом инструменте БД; источник — единственный в fd.db.yaml (Q2/Q3, без `source`).
+ */
+import { openDb } from '../adapters/db.js';
+import type { TFdDbDispatch } from '../adapters/db.js';
+import { snapshotObjects } from '../adapters/snapshot.js';
+import type {
+    TStepCommandDbCallArg,
+    TStepCommandDbCallRes,
+    TStepCommandDbSnapshotArg,
+    TStepCommandDbSnapshotRes,
+} from '../ports/engine-contract.js';
+import type { TRunContext } from '../runner/context.js';
+
+export interface TFdDbHandler {
+    dbCall(arg: TStepCommandDbCallArg): Promise<TStepCommandDbCallRes>;
+    dbSnapshot(arg: TStepCommandDbSnapshotArg): Promise<TStepCommandDbSnapshotRes>;
+    close(): Promise<void>;
+}
+
+export function makeDbHandler(ctx: TRunContext): TFdDbHandler {
+    let db: Promise<TFdDbDispatch> | undefined;
+
+    const getDb = (): Promise<TFdDbDispatch> | { error: string } => {
+        const servers = Object.values(ctx.setting.fdDb.db);
+        if (servers.length === 0) return { error: 'E_DB_SOURCE: fd.db.yaml: нет источников БД' };
+        if (db === undefined) {
+            db = openDb(servers[0]).catch((e) => {
+                db = undefined;
+                throw e;
+            });
+        }
+        return db;
+    };
+
+    return {
+        async dbCall(arg): Promise<TStepCommandDbCallRes> {
+            const d = getDb();
+            if ('error' in d) return { error: d.error };
+            try {
+                return await (await d).call(arg.tool, arg.args);
+            } catch (e) {
+                return { error: ctx.redact(`E_DB: ${e instanceof Error ? e.message : String(e)}`) };
+            }
+        },
+        async dbSnapshot(arg): Promise<TStepCommandDbSnapshotRes> {
+            const d = getDb();
+            if ('error' in d) return { error: d.error };
+            try {
+                return await snapshotObjects(await d, ctx.taskPath, arg.objects);
+            } catch (e) {
+                return { error: ctx.redact(`E_DB: ${e instanceof Error ? e.message : String(e)}`) };
+            }
+        },
+        async close(): Promise<void> {
+            if (db !== undefined) {
+                try {
+                    await (await db).close();
+                } catch {
+                    /* игнорируем ошибку закрытия */
+                }
+            }
+        },
+    };
+}

@@ -1,0 +1,48 @@
+/**
+ * Сборка контекста прогона (v5 §2.2): манифест вверх от cwd → шесть конфигов →
+ * пути задачи/знаний → скоуп знаний. Ошибки — коды без содержимого конфигов.
+ */
+import { existsSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { findManifest, knowledgeRoot, loadSetting, tasksRoot } from '../adapters/config.js';
+import { knowledgeFileList } from '../adapters/knowledge.js';
+import type { TRunContext } from './context.js';
+
+export type TBootstrapResult = { ok: true; ctx: TRunContext } | { ok: false; error: string };
+
+export async function bootstrap(
+    cwd: string,
+    taskName: string,
+    opts: { verbose: boolean; log(kind: string, detail: string): void },
+): Promise<TBootstrapResult> {
+    const manifestPath = findManifest(cwd);
+    if (manifestPath === null) {
+        return { ok: false, error: `E_MANIFEST_NOT_FOUND: flowdini.yaml (поиск вверх от ${cwd})` };
+    }
+    const loaded = loadSetting(manifestPath);
+    if (!loaded.ok) return { ok: false, error: loaded.error };
+
+    const manifestDir = dirname(manifestPath);
+    const taskPath = join(tasksRoot(manifestDir, loaded.setting.root), taskName);
+    if (!existsSync(taskPath)) {
+        return { ok: false, error: `E_TASK_NOT_FOUND: ${taskPath}` };
+    }
+
+    const kRoot = knowledgeRoot(manifestDir, loaded.setting.root);
+    const knowledgeFiles = await knowledgeFileList(kRoot);
+
+    const ctx: TRunContext = {
+        taskName,
+        projectRoot: manifestDir,
+        taskPath,
+        knowledgeRoot: kRoot,
+        knowledgeScope: new Set(knowledgeFiles),
+        setting: loaded.setting,
+        secrets: loaded.secrets,
+        verbose: opts.verbose,
+        log: opts.log,
+        redact: (text) => loaded.secrets.redact(text),
+        now: () => new Date(),
+    };
+    return { ok: true, ctx };
+}

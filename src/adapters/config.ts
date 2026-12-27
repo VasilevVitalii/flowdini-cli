@@ -1,0 +1,146 @@
+/**
+ * Загрузка шести файлов конфигурации через парсеры движка (v5 §2.2). Здесь не
+ * парсится YAML — это делает движок; модуль читает файлы, собирает TSetting,
+ * проводит кросс-сверку моделей и извлекает секреты для редакции вывода.
+ */
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import type {
+    TSetting,
+    TSettingFdDb,
+    TSettingFdModel,
+    TSettingFdProvider,
+    TSettingFdRole,
+    TSettingFdSpec,
+    TSettingRoot,
+} from './engine-settings.js';
+import { fdResolveRole, fdSetting, fdValidateModel } from './engine-settings.js';
+import { SecretRegistry } from './redact.js';
+
+export const MANIFEST_NAME = 'flowdini.yaml';
+
+/** Собранные настройки: все шесть разделов обязательны (в отличие от частичного TSetting). */
+export interface TResolvedSetting {
+    root: TSettingRoot;
+    fdSpec: TSettingFdSpec;
+    fdProvider: TSettingFdProvider;
+    fdModel: TSettingFdModel;
+    fdRole: TSettingFdRole;
+    fdDb: TSettingFdDb;
+    /** Вход движка: тот же объект как TSetting. */
+    toSetting(): TSetting;
+}
+
+export type TSettingLoadResult =
+    | { ok: true; setting: TResolvedSetting; secrets: SecretRegistry }
+    | { ok: false; error: string };
+
+function readText(path: string): string | null {
+    try {
+        return readFileSync(path, 'utf8');
+    } catch {
+        return null;
+    }
+}
+
+/** Поиск flowdini.yaml вверх от startDir (включительно) до корня файловой системы. */
+export function findManifest(startDir: string): string | null {
+    let dir = resolve(startDir);
+    for (;;) {
+        const candidate = join(dir, MANIFEST_NAME);
+        if (existsSync(candidate) && statSync(candidate).isFile()) return candidate;
+        const parent = dirname(dir);
+        if (parent === dir) return null;
+        dir = parent;
+    }
+}
+
+/** Читает и разбирает шесть конфигов; ошибка — код + имя файла (без содержимого). */
+export function loadSetting(manifestPath: string): TSettingLoadResult {
+    const manifestDir = dirname(manifestPath);
+    const secrets = new SecretRegistry();
+
+    const rootText = readText(manifestPath);
+    if (rootText === null) return { ok: false, error: `E_MANIFEST_READ: ${MANIFEST_NAME}` };
+    secrets.addFromTexts([rootText]);
+    const rootRes = fdSetting.rootParse(rootText);
+    if (!rootRes.ok) return { ok: false, error: `E_MANIFEST_PARSE: ${MANIFEST_NAME}: ${rootRes.error}` };
+    const root = rootRes.result;
+
+    const load = <T>(
+        rel: string,
+        parse: (text: string) => { ok: true; result: T } | { ok: false; error: string },
+    ): { ok: true; result: T } | { ok: false; error: string } => {
+        const path = join(manifestDir, rel);
+        const text = readText(path);
+        if (text === null) return { ok: false, error: `E_CONFIG_READ: ${rel}` };
+        secrets.addFromTexts([text]);
+        const r = parse(text);
+        if (!r.ok) return { ok: false, error: `E_CONFIG_PARSE: ${rel}: ${r.error}` };
+        return r;
+    };
+
+    const fdSpec = load(root.specConf, fdSetting.fdSpecParse);
+    if (!fdSpec.ok) return fdSpec;
+    const fdProvider = load(root.providerConf, fdSetting.fdProviderParse);
+    if (!fdProvider.ok) return fdProvider;
+    const fdModel = load(root.modelConf, fdSetting.fdModelParse);
+    if (!fdModel.ok) return fdModel;
+    const fdRole = load(root.roleConf, fdSetting.fdRoleParse);
+    if (!fdRole.ok) return fdRole;
+    const fdDb = load(root.dbConf, fdSetting.fdDbParse);
+    if (!fdDb.ok) return fdDb;
+
+    for (const err of fdValidateModel(fdModel.result, fdProvider.result)) {
+        return { ok: false, error: `E_MODEL_VENDOR: ${err.name}: ${err.error}` };
+    }
+
+    const s: TResolvedSetting = {
+        root,
+        fdSpec: fdSpec.result,
+        fdProvider: fdProvider.result,
+        fdModel: fdModel.result,
+        fdRole: fdRole.result,
+        fdDb: fdDb.result,
+        toSetting() {
+            return { root, fdSpec: s.fdSpec, fdProvider: s.fdProvider, fdModel: s.fdModel, fdRole: s.fdRole, fdDb: s.fdDb };
+        },
+    };
+    return { ok: true, setting: s, secrets };
+}
+
+/** Корень каталога задач (root.task-dir, по умолчанию `tasks`). */
+export function tasksRoot(manifestDir: string, root: TSettingRoot): string {
+    return join(manifestDir, root.taskDir ?? 'tasks');
+}
+
+/** Корень knowledge (root.knowledge-dir) или null, если не задан. */
+export function knowledgeRoot(manifestDir: string, root: TSettingRoot): string | null {
+    return root.knowledgeDir !== undefined ? resolve(manifestDir, root.knowledgeDir) : null;
+}
+
+/** Резолв роли в модель: fd.role → fd.model → fd.provider (fail-soft). */
+export interface TResolvedModel {
+    /** Наше имя модели (ключ fd.model.yaml). */
+    name: string;
+    baseUrl: string;
+    apiKey: string;
+    vendorModel: string;
+}
+
+export function resolveModelForRole(s: TResolvedSetting, role: string): TResolvedModel | { error: string } {
+    const entry = fdResolveRole(s.fdRole, role);
+    if (entry === undefined || entry.model === '') {
+        return { error: `E_ROLE_MODEL: роль ${role} не найдена в fd.role.yaml` };
+    }
+    const model = s.fdModel.model[entry.model];
+    if (model === undefined) return { error: `E_ROLE_MODEL: модель "${entry.model}" не найдена в fd.model.yaml` };
+    const vendor = s.fdProvider.provider[model.vendor];
+    if (vendor === undefined) return { error: `E_ROLE_MODEL: вендор "${model.vendor}" не найден в fd.provider.yaml` };
+    return {
+        name: entry.model,
+        baseUrl: vendor.baseUrl.replace(/\/+$/, ''),
+        apiKey: vendor.apiKey,
+        vendorModel: model.vendorModel ?? entry.model,
+    };
+}
