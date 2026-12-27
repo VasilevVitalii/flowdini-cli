@@ -7,6 +7,6 @@ import type { TStepCommandKnowledgeGrepArg, TStepCommandKnowledgeGrepRes } from 
 import type { TRunContext } from '../runner/context.js';
 
 export async function knowledgeGrep(ctx: TRunContext, arg: TStepCommandKnowledgeGrepArg): Promise<TStepCommandKnowledgeGrepRes> {
-    const matches = await searchKnowledge(ctx.knowledgeRoot, arg.pattern);
-    return { matches };
+    const s = await searchKnowledge(ctx.knowledgeRoot, arg.pattern);
+    return s.error !== undefined ? { matches: s.hits, error: s.error } : { matches: s.hits };
 }

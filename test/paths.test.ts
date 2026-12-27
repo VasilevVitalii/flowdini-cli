@@ -80,6 +80,18 @@ describe('checkRealpath', () => {
         }
     });
 
+    it('висячий симлинк → ошибка скоупа (dangling symlink)', () => {
+        const dir = mkdtempSync(join(tmpdir(), 'fd-path-'));
+        try {
+            symlinkSync(join(dir, 'no-such-target'), join(dir, 'dangling'));
+            const r = checkRealpath(dir, join(dir, 'dangling'));
+            expect(r.ok).toBe(false);
+            if (!r.ok) expect(r.error).toContain('dangling symlink');
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
     it('обычный файл внутри корня → ok', () => {
         const dir = mkdtempSync(join(tmpdir(), 'fd-path-'));
         try {

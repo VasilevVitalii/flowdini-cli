@@ -6,7 +6,7 @@
  * при ошибке удаляется, только если создан нами (коллизию wx не трогаем).
  */
 import { randomBytes } from 'node:crypto';
-import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from 'node:fs';
+import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 export type TFsResult = { error?: string };
@@ -43,7 +43,7 @@ export function atomicWrite(fullPath: string, content: string): TFsResult {
         tmp = tmpPath(fullPath);
         fd = openSync(tmp, 'wx', 0o600); // 0600 при создании — без umask-утечки
         owned = true;
-        writeSync(fd, content);
+        writeFileSync(fd, content); // пишет до конца либо бросает (writeSync мог бы частично записать)
         closeSync(fd);
         fd = undefined;
         const mode = existingMode(fullPath);
@@ -87,7 +87,7 @@ export function atomicAppend(fullPath: string, content: string): TFsResult {
         tmp = tmpPath(fullPath);
         fd = openSync(tmp, 'wx', 0o600);
         owned = true;
-        writeSync(fd, Buffer.concat([existing, Buffer.from(content, 'utf8')]));
+        writeFileSync(fd, Buffer.concat([existing, Buffer.from(content, 'utf8')])); // до конца либо бросок
         closeSync(fd);
         fd = undefined;
         const mode = existingMode(fullPath);

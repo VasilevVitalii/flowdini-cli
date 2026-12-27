@@ -5,11 +5,13 @@ vi.mock('../src/adapters/llm.js', () => {
     class FdLlmError extends Error {
         retryable: boolean;
         kind: string;
+        status?: number;
         usage?: { prompt_tokens: number; completion_tokens: number };
-        constructor(message: string, kind: string, retryable: boolean, usage?: { prompt_tokens: number; completion_tokens: number }) {
+        constructor(message: string, kind: string, retryable: boolean, status?: number, usage?: { prompt_tokens: number; completion_tokens: number }) {
             super(message);
             this.kind = kind;
             this.retryable = retryable;
+            this.status = status;
             this.usage = usage;
         }
     }
@@ -107,7 +109,7 @@ describe('llmCall', () => {
 
     it('ошибка → каждая попытка фиксируется, usage ошибки доходит до учёта', async () => {
         const usage = { prompt_tokens: 7, completion_tokens: 3 };
-        chatMock.mockRejectedValue(new FdLlmError('429', 'http', true, usage));
+        chatMock.mockRejectedValue(new FdLlmError('429', 'http', true, 429, usage));
         const r = await llmCall(ctx(), arg);
         expect(r.error).toContain('E_LLM');
         expect(priceRowMock).toHaveBeenCalledTimes(3);

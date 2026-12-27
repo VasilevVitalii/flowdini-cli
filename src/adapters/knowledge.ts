@@ -15,6 +15,11 @@ export interface TFdKnowledgeHit {
     text: string;
 }
 
+export interface TFdKnowledgeSearch {
+    hits: TFdKnowledgeHit[];
+    error?: string;
+}
+
 /** Конвертация bytes → текст по расширению файла (v5 §4.1). */
 export function toText(fileName: string, bytes: Uint8Array): string {
     const i = fileName.lastIndexOf('.');
@@ -29,13 +34,18 @@ export function toText(fileName: string, bytes: Uint8Array): string {
     }
 }
 
-/** Относительные имена всех конвертируемых файлов knowledge. Пусто, если корня нет. */
+/** Относительные имена всех конвертируемых файлов knowledge. Пусто, если корня нет; заданный, но недоступный корень — ошибка. */
 export async function knowledgeFileList(root: string | null): Promise<string[]> {
     if (root === null) return [];
-    const rr = await realpath(root).catch(() => null);
-    if (rr === null) return [];
+    let rr: string;
+    try {
+        rr = await realpath(root);
+    } catch {
+        throw new Error(`корень знаний недоступен: ${root}`);
+    }
     const l = await listFiles(rr, isTextFile);
-    return l.ok ? l.files : [];
+    if (!l.ok) throw new Error(l.error);
+    return l.files;
 }
 
 /** Прочитать файл knowledge внутри корня → текст; null — вне корня/не читается. */
@@ -57,26 +67,32 @@ export async function readKnowledgeFile(root: string | null, rel: string): Promi
     }
 }
 
-/** Grep по knowledge: подстрока (регистронезависимо), лимит совпадений. */
-export async function searchKnowledge(root: string | null, pattern: string, limit = 50): Promise<TFdKnowledgeHit[]> {
-    if (pattern.trim() === '' || root === null) return [];
+/** Grep по knowledge: подстрока (регистронезависимо), лимит совпадений. Нечитаемые файлы — в error. */
+export async function searchKnowledge(root: string | null, pattern: string, limit = 50): Promise<TFdKnowledgeSearch> {
+    if (pattern.trim() === '' || root === null) return { hits: [] };
     const needle = pattern.toLowerCase();
     const hits: TFdKnowledgeHit[] = [];
+    const unread: string[] = [];
     for (const rel of await knowledgeFileList(root)) {
         let text: string | null;
         try {
             text = await readKnowledgeFile(root, rel);
         } catch {
-            continue; // нечитаемый файл пропускаем (передать ошибку нечем — контракт grepRes без error)
+            unread.push(rel);
+            continue;
         }
         if (text === null) continue;
         const lines = text.split('\n');
         for (let i = 0; i < lines.length; i++) {
             if (lines[i].toLowerCase().includes(needle)) {
                 hits.push({ file: rel, line: i + 1, text: lines[i].trim() });
-                if (hits.length >= limit) return hits;
+                if (hits.length >= limit) break;
             }
         }
+        if (hits.length >= limit) break;
     }
-    return hits;
+    const error = unread.length > 0
+        ? `E_KNOWLEDGE_READ: не прочитано файлов: ${unread.length} (${unread.slice(0, 10).join(', ')}${unread.length > 10 ? '…' : ''})`
+        : undefined;
+    return { hits, error };
 }

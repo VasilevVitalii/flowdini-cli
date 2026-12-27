@@ -50,13 +50,14 @@ export async function status(cwd: string, taskName: string, output: TCliOutput, 
 
     const red = b.ctx.redact;
     if (json) {
+        // Редактируем строковые ЗНАЧЕНИЯ до stringify (иначе секрет в значении ломает JSON).
         output.stdout(
-            red(JSON.stringify({
-                task: taskName,
+            JSON.stringify({
+                task: red(taskName),
                 stage: stageOf(fileSet),
-                files: list,
-                chatTail,
-            })),
+                files: list.map(red),
+                chatTail: chatTail.map(red),
+            }),
         );
     } else {
         output.stdout(red(`task:    ${taskName}`));

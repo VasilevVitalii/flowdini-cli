@@ -3,8 +3,8 @@
  * одна строка на HTTP-вызов: `ts;task;role;model;prompt_tokens;completion_tokens;cost;currency;outcome`.
  * Тарифы DeepSeek — константы (в fd.model.yaml поля цены нет; см. хвосты).
  */
-import { appendFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { atomicAppend } from './fs/atomic.js';
 import type { TFdUsage } from './llm.js';
 
 export type TPriceOutcome = 'success' | 'error';
@@ -120,8 +120,8 @@ export function priceFilePath(root: string): string {
     return join(root, '.flowdini', 'price.csv');
 }
 
-/** Дописать строку (append). Бросает на ошибке ввода-вывода — ловится обработчиком. */
+/** Дописать строку (атомарный append). Бросает на ошибке ввода-вывода — ловится обработчиком. */
 export function appendPriceRow(file: string, row: TFdPriceRow): void {
-    mkdirSync(join(file, '..'), { recursive: true });
-    appendFileSync(file, formatPriceRow(row), { encoding: 'utf8', flag: 'a' });
+    const r = atomicAppend(file, formatPriceRow(row));
+    if (r.error !== undefined) throw new Error(r.error);
 }

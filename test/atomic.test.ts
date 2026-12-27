@@ -31,6 +31,18 @@ describe('atomicWrite', () => {
             rmSync(dir, { recursive: true, force: true });
         }
     });
+
+    it('пишет большой буфер целиком (writeFileSync с циклом дозаписи)', () => {
+        const dir = tmp();
+        try {
+            const p = join(dir, 'f.md');
+            const big = 'x'.repeat(1 << 20); // 1 МБ — частичный writeSync оборвал бы запись
+            atomicWrite(p, big);
+            expect(readFileSync(p, 'utf8')).toBe(big);
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
 });
 
 describe('atomicAppend', () => {

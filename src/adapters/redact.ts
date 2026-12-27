@@ -23,6 +23,18 @@ export function scanSecrets(text: string, out: Set<string>): void {
     }
 }
 
+/** Редакция по синтаксическому паттерну (без точного реестра) — для верхнего catch, где registry недоступен. */
+export function redactPatterns(text: string): string {
+    const vals = new Set<string>();
+    scanSecrets(text, vals);
+    const sorted = [...vals].sort((a, b) => b.length - a.length);
+    let out = text;
+    for (const v of sorted) {
+        out = out.split(v).join('[REDACTED]');
+    }
+    return out;
+}
+
 export class SecretRegistry {
     private readonly values = new Set<string>();
 

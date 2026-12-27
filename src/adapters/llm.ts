@@ -5,6 +5,8 @@
  * неверная роль и т.п. — нет. Внутренний таймаут — AbortSignal.timeout (не передаётся
  * движком; Q8 — про отсутствие внешнего signal в контракте команд).
  */
+import { redactPatterns } from './redact.js';
+
 export interface TFdToolCall {
     id: string;
     type: 'function';
@@ -175,9 +177,17 @@ export async function chat(
     const envelope = data as { choices?: unknown; usage?: unknown; error?: unknown } | null;
     const usage = normalizeUsage(envelope === null || typeof envelope !== 'object' ? undefined : envelope.usage);
     if (envelope !== null && typeof envelope === 'object' && envelope.error !== undefined && envelope.error !== null) {
-        const eo = envelope.error as { message?: unknown };
+        const eo = envelope.error as { message?: unknown; code?: unknown; status?: unknown };
         const msg = typeof eo.message === 'string' ? eo.message : JSON.stringify(envelope.error);
-        throw new FdLlmError(`LLM: ${msg}`, 'http', false, res.status, usage);
+        const code = eo.code ?? eo.status;
+        let retryable = false;
+        if (typeof code === 'number') {
+            retryable = isRetryableStatus(code);
+        } else if (typeof code === 'string') {
+            const s = code.toLowerCase();
+            retryable = s.includes('rate') || s.includes('server') || s.includes('overload') || s.includes('timeout') || s.includes('busy') || s.includes('capacity');
+        }
+        throw new FdLlmError(`LLM: ${redactPatterns(msg)}`, 'http', retryable, typeof code === 'number' ? code : res.status, usage);
     }
     if (envelope === null || typeof envelope !== 'object' || envelope.choices === undefined) {
         throw new FdLlmError('LLM: empty response (no choices)', 'garbage', true, undefined, usage);

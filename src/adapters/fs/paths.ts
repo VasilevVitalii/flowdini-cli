@@ -4,7 +4,7 @@
  * абсолютные пути, `..`, `\0`, пустые и `.`-компоненты, разделители Windows.
  * Для существующих файлов дополнительно — realpath-containment (K7).
  */
-import { realpathSync } from 'node:fs';
+import { lstatSync, realpathSync } from 'node:fs';
 import { dirname, resolve, sep } from 'node:path';
 
 export type TPathResult = { ok: true; path: string } | { ok: false; error: string };
@@ -63,6 +63,16 @@ export function checkRealpath(scopeRoot: string, absPath: string): TPathResult {
             const code = e instanceof Error ? (e as NodeJS.ErrnoException).code : undefined;
             if (code !== 'ENOENT' && code !== 'ENOTDIR') {
                 return { ok: false, error: `${E_OUT}: ${absPath} (unresolvable)` };
+            }
+            if (code === 'ENOENT') {
+                // Висячий симлинк: realpath падает ENOENT, но lstat видит компонент-симлинк.
+                try {
+                    if (lstatSync(probe).isSymbolicLink()) {
+                        return { ok: false, error: `${E_OUT}: ${absPath} (dangling symlink)` };
+                    }
+                } catch {
+                    /* lstat тоже не видит — компонента реально нет, поднимаемся */
+                }
             }
             const parent = dirname(probe);
             if (parent === probe) return { ok: false, error: `${E_OUT}: ${absPath}` };

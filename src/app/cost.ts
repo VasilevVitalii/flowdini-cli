@@ -77,8 +77,13 @@ export function cost(cwd: string, taskName: string, output: TCliOutput, json: bo
     }
 
     const byRole = new Map<string, Map<string, TAcc>>();
+    let lineNo = 0;
     for (const parts of csvRows(text)) {
-        if (parts.length < 9) continue;
+        lineNo++;
+        if (parts.length < 9) {
+            output.error(`E_COST_PARSE: строка ${lineNo} — ${parts.length} полей (ожидается 9)`);
+            return 1;
+        }
         const task = parts[1];
         const role = parts[2];
         const costStr = parts[6];
@@ -86,7 +91,10 @@ export function cost(cwd: string, taskName: string, output: TCliOutput, json: bo
         const outcome = parts[8];
         if (task !== taskName) continue;
         const costN = Number(costStr);
-        if (!Number.isFinite(costN)) continue; // повреждённая строка — не учитываем
+        if (costStr.trim() === '' || !Number.isFinite(costN)) {
+            output.error(`E_COST_PARSE: строка ${lineNo} — нечисловая стоимость "${costStr}"`);
+            return 1;
+        }
         const calls = outcome === 'error' ? 0 : 1; // успешные вызовы считаются по success
         let byCur = byRole.get(role);
         if (byCur === undefined) {

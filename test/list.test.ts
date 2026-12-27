@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isTextFile, listFiles } from '../src/adapters/fs/list.js';
@@ -65,6 +65,21 @@ describe('listFiles', () => {
             expect(r.ok).toBe(false);
         } finally {
             rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it('symlinks: "error" → E_TASK_SYMLINK на симлинке в дереве', async () => {
+        const dir = tmp();
+        const outside = tmp();
+        try {
+            writeFileSync(join(outside, 'x.md'), 'x');
+            symlinkSync(outside, join(dir, 'ln'));
+            const r = await listFiles(dir, () => true, { symlinks: 'error' });
+            expect(r.ok).toBe(false);
+            if (!r.ok) expect(r.error).toContain('E_TASK_SYMLINK');
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+            rmSync(outside, { recursive: true, force: true });
         }
     });
 });
