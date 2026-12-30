@@ -116,7 +116,7 @@ describe('snapshotObjects', () => {
         const task = tmpTask();
         const db = fakeDb({ getDdl: async () => ({ result: { definitions: [] } }) });
         const r = await snapshotObjects(db, task, [obj({ action: 'edit' })]);
-        expect(r.error).toContain('не найден');
+        expect(r.error).toContain('not found');
         rmSync(task, { recursive: true, force: true });
     });
 
@@ -126,7 +126,7 @@ describe('snapshotObjects', () => {
             getDdl: async () => ({ result: { definitions: [{ schema: 'dbo', name: 'v_enc', table: null, objectType: 'view', definition: null }] } }),
         });
         const r = await snapshotObjects(db, task, [obj({ action: 'edit' })]);
-        expect(r.error).toContain('definition недоступен');
+        expect(r.error).toContain('definition unavailable');
         rmSync(task, { recursive: true, force: true });
     });
 
@@ -135,7 +135,7 @@ describe('snapshotObjects', () => {
         const spy = vi.fn();
         const db = fakeDb({ getDdl: async () => (spy(), { result: { definitions: [] } }) });
         const r = await snapshotObjects(db, task, [obj({ action: 'edit', objKind: 'table' })]);
-        expect(r.error).toContain('не поддерживается');
+        expect(r.error).toContain('not supported');
         expect(spy).not.toHaveBeenCalled();
         rmSync(task, { recursive: true, force: true });
     });

@@ -28,15 +28,15 @@ export function toConnectionParam(s: TSettingFdDbServer): TConnectionParam {
                 auth: { kind: 'mssql', user: s.login, password: s.password },
             };
         case 'pg': {
-            if (s.base === undefined) throw new Error('toConnectionParam: pg требует "base"');
+            if (s.base === undefined) throw new Error('toConnectionParam: pg requires "base"');
             return { kind: 'pg', host: s.host, port: s.port, database: s.base, user: s.login, password: s.password };
         }
         case 'fb': {
-            if (s.base === undefined) throw new Error('toConnectionParam: fb требует "base"');
+            if (s.base === undefined) throw new Error('toConnectionParam: fb requires "base"');
             return { kind: 'fb', host: s.host, port: s.port, database: s.base, user: s.login, password: s.password };
         }
         case 'ora': {
-            if (s.service === undefined) throw new Error('toConnectionParam: ora требует "service"');
+            if (s.service === undefined) throw new Error('toConnectionParam: ora requires "service"');
             return { kind: 'ora', host: s.host, port: s.port, service: s.service, user: s.login, password: s.password };
         }
         default:

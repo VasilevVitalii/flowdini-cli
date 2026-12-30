@@ -13,6 +13,9 @@ import type { TRunContext } from '../runner/context.js';
 const MAX_ATTEMPTS = 3;
 const BACKOFF_MS = [500, 1500];
 
+/** Сколько сообщений уже показано в trace для каждой роли (дельта в следующих вызовах). */
+const traceSeen = new WeakMap<TRunContext, Map<string, number>>();
+
 function sleep(ms: number): Promise<void> {
     return new Promise((r) => setTimeout(r, ms));
 }
@@ -22,7 +25,7 @@ function record(ctx: TRunContext, role: string, modelName: string, baseUrl: stri
     try {
         const row = priceRow(usage, modelName, baseUrl, role, ctx.taskName, ctx.now(), outcome, tariffModel);
         if (row === null) return;
-        appendPriceRow(priceFilePath(ctx.projectRoot), row);
+        appendPriceRow(priceFilePath(ctx.taskPath), row);
     } catch {
         /* ошибка учёта не роняет прогон */
     }
@@ -34,9 +37,21 @@ export async function llmCall(ctx: TRunContext, arg: TStepCommandLlmArg): Promis
 
     const messages: TFdChatMessage[] = arg.messages ?? [{ role: 'user', content: arg.prompt ?? '' }];
 
+    ctx.taskLog.debug(`llm ${arg.role}`);
+
+    // В trace — полный промт только при первом вызове роли; дальше только новые сообщения.
+    const seen = traceSeen.get(ctx) ?? new Map<string, number>();
+    traceSeen.set(ctx, seen);
+    const prevCount = seen.get(arg.role) ?? 0;
+    const delta = prevCount > 0 && messages.length >= prevCount ? messages.slice(prevCount) : messages;
+    seen.set(arg.role, messages.length);
+
+    ctx.taskLog.request(arg.role, JSON.stringify({ messages: delta, tools: arg.tools ?? null }, null, 2));
+
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
         try {
             const { message, usage } = await chat(rm.baseUrl, rm.apiKey, rm.vendorModel, messages, arg.tools);
+            ctx.taskLog.response(arg.role, JSON.stringify({ content: message.content, tool_calls: message.tool_calls ?? null }, null, 2));
             record(ctx, arg.role, rm.name, rm.baseUrl, usage, 'success', rm.vendorModel);
             return { text: message.content ?? undefined, toolCalls: message.tool_calls };
         } catch (e) {

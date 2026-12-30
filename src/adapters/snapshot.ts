@@ -44,7 +44,7 @@ export async function snapshotObjects(
         const full = rr.path;
         if (existsSync(full)) {
             if (statSync(full).isFile()) continue;
-            return { error: `E_DB_SNAPSHOT: ${o.filePath}: существует, но это не обычный файл` };
+            return { error: `E_DB_SNAPSHOT: ${o.filePath}: exists but is not a regular file` };
         }
         mkdirSync(dirname(full), { recursive: true });
         if (o.action === 'create') {
@@ -53,16 +53,16 @@ export async function snapshotObjects(
             continue;
         }
         if (!(DDL_KINDS as readonly string[]).includes(o.objKind)) {
-            return { error: `E_DB_SNAPSHOT: ${o.obj}: obj-kind "${o.objKind}" не поддерживается getDdl (view|procedure|function|trigger)` };
+            return { error: `E_DB_SNAPSHOT: ${o.obj}: obj-kind "${o.objKind}" is not supported by getDdl (view|procedure|function|trigger)` };
         }
         const { schema, name } = splitObjectPath(o.obj);
-        if (db === null) return { error: `E_DB_SNAPSHOT: ${o.obj}: требуется соединение БД (getDdl)` };
+        if (db === null) return { error: `E_DB_SNAPSHOT: ${o.obj}: DB connection required (getDdl)` };
         const r = await db.call('getDdl', { name, objectType: o.objKind, ...(schema !== undefined ? { schema } : {}) });
         if (r.error !== undefined) return { error: `E_DB_SNAPSHOT: ${o.obj}: ${r.error}` };
         const defs = (r.result as { definitions?: TDefinition[] } | undefined)?.definitions ?? [];
-        if (defs.length === 0) return { error: `E_DB_SNAPSHOT: ${o.obj}: объект не найден в БД (getDdl пуст)` };
+        if (defs.length === 0) return { error: `E_DB_SNAPSHOT: ${o.obj}: object not found in DB (getDdl empty)` };
         for (const d of defs) {
-            if (d.definition === null) return { error: `E_DB_SNAPSHOT: ${o.obj}: definition недоступен (шифрование/права)` };
+            if (d.definition === null) return { error: `E_DB_SNAPSHOT: ${o.obj}: definition unavailable (encryption/permissions)` };
         }
         const re = checkRealpath(taskPath, full);
         if (!re.ok) return { error: re.error };

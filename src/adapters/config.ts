@@ -147,16 +147,16 @@ export interface TResolvedModel {
 export function resolveModelForRole(s: TResolvedSetting, role: string): TResolvedModel | { error: string } {
     const entry = fdResolveRole(s.fdRole, role);
     if (entry === undefined || entry.model === '') {
-        return { error: `E_ROLE_MODEL: роль ${role} не найдена в fd.role.yaml` };
+        return { error: `E_ROLE_MODEL: role ${role} not found in fd.role.yaml` };
     }
     if (!Object.prototype.hasOwnProperty.call(s.fdModel.model, entry.model)) {
-        return { error: `E_ROLE_MODEL: модель "${entry.model}" не найдена в fd.model.yaml` };
+        return { error: `E_ROLE_MODEL: model "${entry.model}" not found in fd.model.yaml` };
     }
     const model = s.fdModel.model[entry.model];
     const vendor = Object.prototype.hasOwnProperty.call(s.fdProvider.provider, model.vendor)
         ? s.fdProvider.provider[model.vendor]
         : undefined;
-    if (vendor === undefined) return { error: `E_ROLE_MODEL: вендор "${model.vendor}" не найден в fd.provider.yaml` };
+    if (vendor === undefined) return { error: `E_ROLE_MODEL: vendor "${model.vendor}" not found in fd.provider.yaml` };
     return {
         name: entry.model,
         baseUrl: vendor.baseUrl.replace(/\/+$/, ''),

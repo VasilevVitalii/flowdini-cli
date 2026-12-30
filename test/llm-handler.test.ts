@@ -45,8 +45,7 @@ function ctx(): TRunContext {
         knowledgeScope: new Set(),
         setting: {} as TRunContext['setting'],
         secrets: { redact: (t: string) => t } as TRunContext['secrets'],
-        verbose: false,
-        log: () => undefined,
+        taskLog: { debug: () => undefined, error: () => undefined, request: () => undefined, response: () => undefined } as TRunContext['taskLog'],
         redact: (t: string) => t,
         now: () => new Date(),
     };
@@ -66,6 +65,53 @@ describe('llmCall', () => {
         const r = await llmCall(ctx(), arg);
         expect(r).toEqual({ text: 'hi', toolCalls: undefined });
         expect(chatMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('пишет полный промт и ответ в журнал трассы', async () => {
+        const request = vi.fn();
+        const response = vi.fn();
+        const debug = vi.fn();
+        const c = ctx();
+        c.taskLog = { debug, error: () => undefined, request, response };
+        chatMock.mockResolvedValueOnce({ message: { role: 'assistant', content: 'hi', tool_calls: undefined }, usage: undefined });
+        await llmCall(c, arg);
+        expect(request).toHaveBeenCalledTimes(1);
+        expect(request.mock.calls[0][0]).toBe('AI.WRITER');
+        expect(request.mock.calls[0][1]).toContain('"messages"');
+        expect(response).toHaveBeenCalledTimes(1);
+        expect(response.mock.calls[0][0]).toBe('AI.WRITER');
+        expect(response.mock.calls[0][1]).toContain('"content"');
+        expect(response.mock.calls[0][1]).toContain('"hi"');
+        expect(debug).toHaveBeenCalledWith('llm AI.WRITER');
+    });
+
+    it('повторный вызов роли пишет только новые сообщения (дельта)', async () => {
+        const request = vi.fn();
+        const c = ctx();
+        c.taskLog = { debug: () => undefined, error: () => undefined, request, response: () => undefined };
+        chatMock.mockResolvedValue({ message: { role: 'assistant', content: 'ok' }, usage: undefined });
+
+        const first = { kind: 'llm' as const, role: 'AI.WRITER', messages: [{ role: 'user' as const, content: 'one' }] };
+        const second = {
+            kind: 'llm' as const,
+            role: 'AI.WRITER',
+            messages: [
+                { role: 'user' as const, content: 'one' },
+                { role: 'assistant' as const, content: 'mid' },
+                { role: 'user' as const, content: 'two' },
+            ],
+        };
+        await llmCall(c, first);
+        await llmCall(c, second);
+
+        expect(request).toHaveBeenCalledTimes(2);
+        // первый вызов — полный массив (1 сообщение)
+        expect(request.mock.calls[0][1]).toContain('"one"');
+        expect(request.mock.calls[0][1]).not.toContain('"two"');
+        // второй вызов — только новые (2 сообщения), без повторения первого
+        expect(request.mock.calls[1][1]).not.toContain('"one"');
+        expect(request.mock.calls[1][1]).toContain('"mid"');
+        expect(request.mock.calls[1][1]).toContain('"two"');
     });
 
     it('возвращает toolCalls', async () => {

@@ -70,8 +70,15 @@ export function atomicWrite(fullPath: string, content: string): TFsResult {
     }
 }
 
-/** Дописывание: читаем старое + append в памяти + атомарная замена (temp+rename). */
-export function atomicAppend(fullPath: string, content: string): TFsResult {
+/** Дописывание: читаем старое + append в памяти + атомарная замена (temp+rename).
+ * opts.ensureBlankLineBefore — гарантировать пустую строку перед новым содержимым:
+ * заголовок нового сообщения не приклеивается к последней строке файла, если человек
+ * правил его вручную и оставил без завершающей пустой строки. */
+export function atomicAppend(
+    fullPath: string,
+    content: string,
+    opts?: { ensureBlankLineBefore?: boolean },
+): TFsResult {
     let tmp: string | undefined;
     let owned = false;
     let fd: number | undefined;
@@ -84,10 +91,18 @@ export function atomicAppend(fullPath: string, content: string): TFsResult {
             if (!isEnoent(e)) return { error: err(e) };
             // файла нет — дописываем в пустой
         }
+        let prefix = Buffer.alloc(0);
+        if (opts?.ensureBlankLineBefore && existing.length > 0) {
+            const nl = 0x0a;
+            const last1 = existing[existing.length - 1];
+            const last2 = existing.length >= 2 ? existing[existing.length - 2] : undefined;
+            if (last1 !== nl) prefix = Buffer.from('\n\n'); // текст в конце → нужна пустая строка
+            else if (last2 !== nl) prefix = Buffer.from('\n'); // один \n → добавить ещё один
+        }
         tmp = tmpPath(fullPath);
         fd = openSync(tmp, 'wx', 0o600);
         owned = true;
-        writeFileSync(fd, Buffer.concat([existing, Buffer.from(content, 'utf8')])); // до конца либо бросок
+        writeFileSync(fd, Buffer.concat([existing, prefix, Buffer.from(content, 'utf8')])); // до конца либо бросок
         closeSync(fd);
         fd = undefined;
         const mode = existingMode(fullPath);

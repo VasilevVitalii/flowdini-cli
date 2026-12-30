@@ -24,8 +24,8 @@ export function makeDbHandler(ctx: TRunContext): TFdDbHandler {
 
     const getDb = (): Promise<TFdDbDispatch> | { error: string } => {
         const servers = Object.values(ctx.setting.fdDb.db);
-        if (servers.length === 0) return { error: 'E_DB_SOURCE: fd.db.yaml: нет источников БД' };
-        if (servers.length > 1) return { error: 'E_DB_SOURCE: fd.db.yaml: несколько источников БД — нужен один (Q3)' };
+        if (servers.length === 0) return { error: 'E_DB_SOURCE: fd.db.yaml: no DB sources' };
+        if (servers.length > 1) return { error: 'E_DB_SOURCE: fd.db.yaml: multiple DB sources — exactly one required (Q3)' };
         if (db === undefined) {
             db = openDb(servers[0]).catch((e) => {
                 db = undefined;

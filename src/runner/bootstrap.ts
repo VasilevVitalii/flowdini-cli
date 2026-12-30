@@ -7,21 +7,18 @@ import { dirname, join } from 'node:path';
 import { findManifest, knowledgeRoot, loadSetting, tasksRoot } from '../adapters/config.js';
 import { checkRealpath, isSafeRelative } from '../adapters/fs/paths.js';
 import { knowledgeFileList } from '../adapters/knowledge.js';
+import { makeTaskLog } from '../adapters/tasklog.js';
 import type { TRunContext } from './context.js';
 
 export type TBootstrapResult = { ok: true; ctx: TRunContext } | { ok: false; error: string };
 
-export async function bootstrap(
-    cwd: string,
-    taskName: string,
-    opts: { verbose: boolean; log(kind: string, detail: string): void },
-): Promise<TBootstrapResult> {
+export async function bootstrap(cwd: string, taskName: string, trace = false): Promise<TBootstrapResult> {
     if (!isSafeRelative(taskName) || taskName.includes(';') || /[\r\n\t]/.test(taskName)) {
         return { ok: false, error: `E_TASK_NAME_INVALID: ${JSON.stringify(taskName)}` };
     }
     const manifestPath = findManifest(cwd);
     if (manifestPath === null) {
-        return { ok: false, error: `E_MANIFEST_NOT_FOUND: flowdini.yaml (поиск вверх от ${cwd})` };
+        return { ok: false, error: `E_MANIFEST_NOT_FOUND: flowdini.yaml (search upward from ${cwd})` };
     }
     const loaded = loadSetting(manifestPath);
     if (!loaded.ok) return { ok: false, error: loaded.error };
@@ -53,8 +50,7 @@ export async function bootstrap(
         knowledgeScope: new Set(knowledgeFiles),
         setting: loaded.setting,
         secrets: loaded.secrets,
-        verbose: opts.verbose,
-        log: (kind, detail) => opts.log(kind, loaded.secrets.redact(detail)),
+        taskLog: makeTaskLog(taskPath, (text) => loaded.secrets.redact(text), { trace }),
         redact: (text) => loaded.secrets.redact(text),
         now: () => new Date(),
     };

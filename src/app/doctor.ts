@@ -8,7 +8,7 @@ import type { TCliOutput } from '../cli/output.js';
 export function doctor(cwd: string, output: TCliOutput): number {
     const manifestPath = findManifest(cwd);
     if (manifestPath === null) {
-        output.error('E_MANIFEST_NOT_FOUND: flowdini.yaml (поиск вверх от cwd)');
+        output.error('E_MANIFEST_NOT_FOUND: flowdini.yaml (search upward from cwd)');
         return 1;
     }
     const loaded = loadSetting(manifestPath);
@@ -22,6 +22,6 @@ export function doctor(cwd: string, output: TCliOutput): number {
     output.stdout(`providers:  ${Object.keys(loaded.setting.fdProvider.provider).length}`);
     output.stdout(`db sources: ${Object.keys(loaded.setting.fdDb.db).length}`);
     output.stdout(`secrets:    ${loaded.secrets.count}`);
-    output.stdout('конфигурация в порядке');
+    output.stdout('configuration ok');
     return 0;
 }

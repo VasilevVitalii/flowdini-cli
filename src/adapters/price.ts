@@ -1,5 +1,5 @@
 /**
- * Учёт расхода моделей в `<root>/.flowdini/price.csv` (v5 §7). Разделитель `;`,
+ * Учёт расхода моделей в `<taskPath>/price.csv` (v5 §7). Разделитель `;`,
  * одна строка на HTTP-вызов: `ts;task;role;model;prompt_tokens;completion_tokens;cost;currency;outcome`.
  * Тарифы DeepSeek — константы (в fd.model.yaml поля цены нет; см. хвосты).
  */
@@ -115,9 +115,9 @@ export function formatPriceRow(r: TFdPriceRow): string {
         .join(';') + '\n';
 }
 
-/** Путь файла учёта: `<root>/.flowdini/price.csv`. */
-export function priceFilePath(root: string): string {
-    return join(root, '.flowdini', 'price.csv');
+/** Путь файла учёта: `<taskPath>/price.csv` — у каждого таска своя «цена». */
+export function priceFilePath(taskDir: string): string {
+    return join(taskDir, 'price.csv');
 }
 
 /** Дописать строку (атомарный append). Бросает на ошибке ввода-вывода — ловится обработчиком. */

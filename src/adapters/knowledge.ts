@@ -41,7 +41,7 @@ export async function knowledgeFileList(root: string | null): Promise<string[]> 
     try {
         rr = await realpath(root);
     } catch {
-        throw new Error(`корень знаний недоступен: ${root}`);
+        throw new Error(`knowledge root inaccessible: ${root}`);
     }
     const l = await listFiles(rr, isTextFile);
     if (!l.ok) throw new Error(l.error);
@@ -92,7 +92,7 @@ export async function searchKnowledge(root: string | null, pattern: string, limi
         if (hits.length >= limit) break;
     }
     const error = unread.length > 0
-        ? `E_KNOWLEDGE_READ: не прочитано файлов: ${unread.length} (${unread.slice(0, 10).join(', ')}${unread.length > 10 ? '…' : ''})`
+        ? `E_KNOWLEDGE_READ: unread files: ${unread.length} (${unread.slice(0, 10).join(', ')}${unread.length > 10 ? '…' : ''})`
         : undefined;
     return { hits, error };
 }

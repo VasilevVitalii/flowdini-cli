@@ -3,7 +3,7 @@
  * задачи; запись — атомарная (temp+rename), append — O_APPEND. Знания — только
  * внутри knowledgeScope шага (E_KNOWLEDGE_OUT_OF_SCOPE иначе).
  */
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { atomicAppend, atomicDelete, atomicWrite } from '../adapters/fs/atomic.js';
 import { checkRealpath, resolveInScope } from '../adapters/fs/paths.js';
 import { readKnowledgeFile, toText } from '../adapters/knowledge.js';
@@ -62,7 +62,10 @@ export function fileWrite(ctx: TRunContext, arg: TStepCommandFileWriteArg): TSte
     if (!r.ok) return { error: r.error };
     const sym = guardSymlink(ctx, r.path);
     if (sym !== undefined) return { error: sym };
-    return atomicWrite(r.path, arg.content);
+    const existed = existsSync(r.path);
+    const res = atomicWrite(r.path, arg.content);
+    if (res.error === undefined) ctx.taskLog.debug(`${existed ? 'update' : 'create'} ${arg.fullFileName}`);
+    return res;
 }
 
 export function fileDelete(ctx: TRunContext, arg: TStepCommandFileDeleteArg): TStepCommandFileDeleteRes {
@@ -70,7 +73,9 @@ export function fileDelete(ctx: TRunContext, arg: TStepCommandFileDeleteArg): TS
     if (!r.ok) return { error: r.error };
     const sym = guardSymlink(ctx, r.path);
     if (sym !== undefined) return { error: sym };
-    return atomicDelete(r.path);
+    const res = atomicDelete(r.path);
+    if (res.error === undefined) ctx.taskLog.debug(`delete ${arg.fullFileName}`);
+    return res;
 }
 
 export function fileAppend(ctx: TRunContext, arg: TStepCommandFileAppendArg): TStepCommandFileAppendRes {
@@ -78,5 +83,10 @@ export function fileAppend(ctx: TRunContext, arg: TStepCommandFileAppendArg): TS
     if (!r.ok) return { error: r.error };
     const sym = guardSymlink(ctx, r.path);
     if (sym !== undefined) return { error: sym };
-    return atomicAppend(r.path, arg.content);
+    // fileAppend обслуживает только chat.md: новое сообщение (заголовок) не должно
+    // приклеиваться к последней строке файла, если человек правил его вручную и
+    // оставил без завершающей пустой строки.
+    const res = atomicAppend(r.path, arg.content, { ensureBlankLineBefore: true });
+    if (res.error === undefined) ctx.taskLog.debug(`append ${arg.fullFileName}`);
+    return res;
 }

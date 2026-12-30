@@ -8,16 +8,6 @@ describe('parseArgs', () => {
         if (!('error' in a)) {
             expect(a.command).toBe('run');
             expect(a.taskName).toBe('my-task');
-            expect(a.verbose).toBe(false);
-        }
-    });
-
-    it('флаги -v и --json', () => {
-        const a = parseArgs(['status', 't', '-v', '--json']);
-        if (!('error' in a)) {
-            expect(a.command).toBe('status');
-            expect(a.verbose).toBe(true);
-            expect(a.json).toBe(true);
         }
     });
 
@@ -31,13 +21,38 @@ describe('parseArgs', () => {
         expect('error' in a).toBe(true);
     });
 
-    it('без аргументов → help', () => {
+    it('status/cost/help больше не команды → error', () => {
+        for (const c of ['status', 'cost', 'help']) {
+            expect('error' in parseArgs([c])).toBe(true);
+        }
+    });
+
+    it('флаг -v больше не поддерживается → error', () => {
+        expect('error' in parseArgs(['run', 't', '-v'])).toBe(true);
+        expect('error' in parseArgs(['--verbose'])).toBe(true);
+    });
+
+    it('без аргументов → справка (command undefined)', () => {
         const a = parseArgs([]);
-        if (!('error' in a)) expect(a.command).toBe('help');
+        if (!('error' in a)) expect(a.command).toBe(undefined);
     });
 
     it('лишний аргумент → error', () => {
         const a = parseArgs(['run', 'a', 'b']);
         expect('error' in a).toBe(true);
+    });
+
+    it('--trace с run → trace=true', () => {
+        const a = parseArgs(['run', 't', '--trace']);
+        if (!('error' in a)) expect(a.trace).toBe(true);
+    });
+
+    it('--trace без run → error', () => {
+        expect('error' in parseArgs(['doctor', '--trace'])).toBe(true);
+        expect('error' in parseArgs(['version', '--trace'])).toBe(true);
+    });
+
+    it('--trace без команды → error', () => {
+        expect('error' in parseArgs(['--trace'])).toBe(true);
     });
 });

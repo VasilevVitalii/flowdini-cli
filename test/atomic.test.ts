@@ -69,6 +69,65 @@ describe('atomicAppend', () => {
             rmSync(dir, { recursive: true, force: true });
         }
     });
+
+    it('ensureBlankLineBefore: добавляет пустую строку, если файл заканчивается текстом', () => {
+        const dir = tmp();
+        try {
+            const p = join(dir, 'chat.md');
+            atomicWrite(p, 'prev');
+            atomicAppend(p, '# MESSAGE 2\n', { ensureBlankLineBefore: true });
+            expect(readFileSync(p, 'utf8')).toBe('prev\n\n# MESSAGE 2\n');
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it('ensureBlankLineBefore: добавляет один \\n, если файл заканчивается одним \\n', () => {
+        const dir = tmp();
+        try {
+            const p = join(dir, 'chat.md');
+            atomicWrite(p, 'prev\n');
+            atomicAppend(p, '# MESSAGE 2\n', { ensureBlankLineBefore: true });
+            expect(readFileSync(p, 'utf8')).toBe('prev\n\n# MESSAGE 2\n');
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it('ensureBlankLineBefore: не добавляет лишних \\n, если пустая строка уже есть', () => {
+        const dir = tmp();
+        try {
+            const p = join(dir, 'chat.md');
+            atomicWrite(p, 'prev\n\n');
+            atomicAppend(p, '# MESSAGE 2\n', { ensureBlankLineBefore: true });
+            expect(readFileSync(p, 'utf8')).toBe('prev\n\n# MESSAGE 2\n');
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it('ensureBlankLineBefore: пустой файл — без разделителя', () => {
+        const dir = tmp();
+        try {
+            const p = join(dir, 'chat.md');
+            atomicAppend(p, '# MESSAGE 1\n', { ensureBlankLineBefore: true });
+            expect(readFileSync(p, 'utf8')).toBe('# MESSAGE 1\n');
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it('без опции — прежнее поведение (чистая конкатенация)', () => {
+        const dir = tmp();
+        try {
+            const p = join(dir, 'log.md');
+            atomicAppend(p, 'a');
+            atomicAppend(p, 'b');
+            expect(readFileSync(p, 'utf8')).toBe('ab');
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
 });
 
 describe('atomicDelete', () => {

@@ -1,10 +1,11 @@
 /**
  * Контекст прогона: всё, что нужно обработчикам команд. Строится в runner/bootstrap,
- * живёт один шаг (Q1: один запуск = один шаг). Логирование — через ctx.log (stderr,
- * при verbose), редакция — ctx.redact (секреты).
+ * живёт один шаг (Q1: один запуск = один шаг). Журнал задачи — через ctx.taskLog
+ * (log-debug.txt / log-crash.txt), редакция — ctx.redact (секреты).
  */
 import type { TResolvedSetting } from '../adapters/config.js';
 import type { SecretRegistry } from '../adapters/redact.js';
+import type { TTaskLog } from '../adapters/tasklog.js';
 
 export interface TRunContext {
     /** Имя задачи (последний сегмент пути). */
@@ -21,10 +22,8 @@ export interface TRunContext {
     setting: TResolvedSetting;
     /** Реестр секретов (редакция вывода). */
     secrets: SecretRegistry;
-    /** Печатать трассу команд в stderr. */
-    verbose: boolean;
-    /** Логирование (команды/инфо) — stderr, не данные. */
-    log(kind: string, detail: string): void;
+    /** Журнал задачи (debug/error → файлы в каталоге задачи). */
+    taskLog: TTaskLog;
     /** Редакция текста перед любым выводом. */
     redact(text: string): string;
     /** Часы (инжектируются для тестов). */
