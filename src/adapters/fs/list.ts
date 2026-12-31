@@ -11,7 +11,7 @@ import { join, relative, sep } from 'node:path';
 export const EXCLUDED_DIRS = new Set(['.git', 'node_modules', '.flowdini', 'dist', 'dist.bin', '.fd-tmp']);
 
 /** Файлы-артефакты CLI, не попадающие в листинг каталога задачи. */
-const EXCLUDED_FILES = new Set(['price.csv', 'crash.log']);
+const EXCLUDED_FILES = new Set(['price.csv']);
 
 /** Расширения, конвертируемые в текст (для knowledge: v5 §3.1.8). */
 export const TEXT_EXTS = new Set(['.md', '.yaml', '.yml', '.json', '.sql', '.txt', '.docx', '.xlsx']);

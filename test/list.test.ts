@@ -28,12 +28,11 @@ describe('listFiles', () => {
         }
     });
 
-    it('исключает артефакты CLI (price.csv, crash.log, *.fd-tmp)', async () => {
+    it('исключает артефакты CLI (price.csv, *.fd-tmp)', async () => {
         const dir = tmp();
         try {
             writeFileSync(join(dir, 'ok.md'), 'x');
             writeFileSync(join(dir, 'price.csv'), 'x');
-            writeFileSync(join(dir, 'crash.log'), 'x');
             writeFileSync(join(dir, '.fd-tmp-ab12cd'), 'x');
             const r = await listFiles(dir);
             expect(r.ok).toBe(true);
